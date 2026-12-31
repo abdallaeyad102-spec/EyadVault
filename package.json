@@ -1,0 +1,64 @@
+{
+  "name": "eyadvault",
+  "productName": "EyadVault",
+  "version": "1.0.0",
+  "description": "All your games from Steam, Epic Games, Xbox and more in one library.",
+  "main": "main.js",
+  "author": "Eyad",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "scan": "node test/scan-test.js",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {},
+  "build": {
+    "appId": "com.eyadvault.app",
+    "productName": "EyadVault",
+    "electronVersion": "45.8.2",
+    "directories": {
+      "output": "../eyadvault-dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "public/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "EyadVault-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EyadVault",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

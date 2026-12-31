@@ -1,0 +1,661 @@
+/* EyadVault renderer — actions, event wiring, scanning and smoke-test hooks. */
+(function () {
+  'use strict';
+
+  const GV = window.GV;
+  const API = window.eyadvault;
+  const { $, $$, svg, esc, delay, setState, toast, allGames, filteredGames, prettifyName, baseName } = GV;
+  const ui = GV.ui;
+
+  /* ================================================================== */
+  /*  Rendering                                                          */
+  /* ================================================================== */
+
+  function renderAll() {
+    if (!GV.state) return;
+    GV.renderSidebar();
+    GV.renderTopbarState();
+    GV.renderContent();
+    if (ui.modal === 'detail') {
+      if (!GV.currentDetailGame()) GV.closeModal();
+      else GV.renderModal();
+    } else if (ui.modal === 'settings') {
+      GV.updateSettingsModal();
+    }
+  }
+  GV.renderAll = renderAll;
+
+  /* ================================================================== */
+  /*  Small action helpers                                               */
+  /* ================================================================== */
+
+  function scrollTop() {
+    const c = $('#content');
+    if (c) c.scrollTop = 0;
+  }
+
+  function clearSearch() {
+    ui.search = '';
+    const input = $('#search');
+    if (input) { input.value = ''; input.focus(); }
+    GV.renderTopbarState();
+    GV.renderContent();
+  }
+
+  async function launchOrInstall(game) {
+    if (!game || GV.launchBusy.has(game.id)) return;
+    GV.launchBusy.add(game.id);
+    try {
+      if (!game.installed && game.canInstall) {
+        const res = await API.install(game.id);
+        if (res && res.ok) toast('info', `${res.message || `Opening Steam to install ${game.title}…`} EyadVault refreshes when Steam finishes.`, { ttl: 5200 });
+        else toast('err', (res && res.error) || 'Could not start the installation.');
+        return;
+      }
+      const res = await API.launch(game.id);
+      if (res && res.ok) toast('ok', res.message || `Launching ${game.title}…`);
+      else toast('err', (res && res.error) || `Could not launch ${game.title}.`);
+    } catch (err) {
+      toast('err', 'Could not launch the game: ' + ((err && err.message) || err));
+    } finally {
+      GV.launchBusy.delete(game.id);
+    }
+  }
+
+  async function uninstallGame(id) {
+    if (!id || GV.launchBusy.has(id)) return;
+    GV.launchBusy.add(id);
+    try {
+      const res = await API.uninstall(id);
+      if (res && res.ok) toast('info', res.message || 'Opening the launcher to uninstall this game…', { ttl: 5200 });
+      else toast('err', (res && res.error) || 'Could not start the uninstall.');
+    } catch (err) {
+      toast('err', 'Could not start the uninstall: ' + ((err && err.message) || err));
+    } finally {
+      GV.launchBusy.delete(id);
+    }
+  }
+
+  async function toggleFav(id) {
+    try {
+      const res = await API.toggleFavorite(id);
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast(res.favorite ? 'ok' : 'info', res.favorite ? 'Added to favorites.' : 'Removed from favorites.', { ttl: 2200 });
+    } catch (err) {
+      toast('err', 'Could not update favorites.');
+    }
+  }
+
+  async function openFolder(id) {
+    try {
+      const res = await API.openFolder(id);
+      if (!res || !res.ok) toast('err', (res && res.error) || 'Could not open the game folder.');
+    } catch (err) {
+      toast('err', 'Could not open the game folder.');
+    }
+  }
+
+  async function hideGame(id) {
+    try {
+      const res = await API.toggleHidden(id);
+      if (res && res.state) setState(res.state);
+      GV.closeModal();
+      toast('info', 'Hidden from your library. You can restore it any time in Settings.');
+    } catch (err) {
+      toast('err', 'Could not hide that game.');
+    }
+  }
+
+  async function unhideGame(id) {
+    try {
+      const res = await API.toggleHidden(id);
+      if (res && res.state) setState(res.state);
+      toast('ok', 'Game restored to your library.');
+    } catch (err) {
+      toast('err', 'Could not restore that game.');
+    }
+  }
+
+  async function saveRename(id) {
+    const title = String(ui.renameValue || '').trim();
+    if (!title) {
+      toast('err', 'Enter a name for the game.');
+      const input = $('#rename-input');
+      if (input) input.focus();
+      return;
+    }
+    try {
+      const res = await API.renameCustom(id, title);
+      if (!res || !res.ok) { toast('err', (res && res.error) || 'Could not rename the game.'); return; }
+      ui.renaming = false;
+      ui.renameValue = '';
+      if (res.state) setState(res.state);
+      toast('ok', 'Game renamed.');
+    } catch (err) {
+      toast('err', 'Could not rename the game.');
+    }
+  }
+
+  async function removeCustom(id) {
+    try {
+      const res = await API.removeCustom(id);
+      if (res && res.state) setState(res.state);
+      GV.closeModal();
+      toast('ok', 'Removed from EyadVault. Your game files were not touched.');
+    } catch (err) {
+      toast('err', 'Could not remove that game.');
+    }
+  }
+
+  function openLink(url) {
+    if (!url) return;
+    API.openExternal(url).catch(() => {});
+  }
+
+  /* ================================================================== */
+  /*  Settings actions                                                   */
+  /* ================================================================== */
+
+  async function selectAccount(steamId) {
+    if (!steamId) return;
+    try {
+      const res = await API.saveSettings({ steamId });
+      if (res && res.state) setState(res.state);
+      const hasKey = Boolean(res && res.state && res.state.library && res.state.library.steamSync && res.state.library.steamSync.hasApiKey);
+      if (hasKey) toast('info', 'Switched Steam account. Syncing owned games…');
+      else toast('ok', 'Steam account selected.');
+    } catch (err) {
+      toast('err', 'Could not switch Steam account.');
+    }
+  }
+
+  async function saveApiKey() {
+    const input = $('#api-key-input');
+    if (!input) return;
+    const key = input.value.trim();
+    if (!key) { toast('err', 'Paste your Steam Web API key first.'); input.focus(); return; }
+    if (!/^[0-9a-fA-F]{32}$/.test(key)) {
+      toast('err', 'That doesn’t look like a Steam Web API key — keys are 32 letters and numbers.');
+      input.focus();
+      return;
+    }
+    try {
+      const res = await API.saveSettings({ steamApiKey: key });
+      input.value = '';
+      if (res && res.state) setState(res.state);
+      toast('ok', 'Steam API key saved securely. Syncing your owned games…');
+    } catch (err) {
+      toast('err', 'Could not save the API key.');
+    }
+  }
+
+  async function clearApiKey() {
+    try {
+      const res = await API.saveSettings({ clearSteamKey: true });
+      if (res && res.state) setState(res.state);
+      toast('info', 'Steam API key removed from this PC.');
+    } catch (err) {
+      toast('err', 'Could not remove the API key.');
+    }
+  }
+
+  let syncingLocal = false;
+  async function syncSteamNow() {
+    if (syncingLocal) return;
+    syncingLocal = true;
+    try {
+      // Optimistically show the syncing state while the main process talks to Steam.
+      const s = GV.state;
+      if (s && s.library && s.library.steamSync) {
+        s.library.steamSync.syncing = true;
+        s.library.steamSync.lastSyncError = '';
+        GV.updateSettingsModal();
+      }
+      const res = await API.syncSteam();
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast('ok', `Synced ${res.count} Steam ${GV.plural(res.count, 'game')} from your Steam library.`);
+      else toast('err', (res && res.error) || 'Steam sync failed.');
+    } catch (err) {
+      toast('err', 'Steam sync failed: ' + ((err && err.message) || err));
+    } finally {
+      syncingLocal = false;
+    }
+  }
+
+  async function toggleSetting(key, value) {
+    if (!key) return;
+    try {
+      const res = await API.saveSettings({ [key]: Boolean(value) });
+      if (res && res.state) setState(res.state);
+      if (key === 'startWithWindows') toast('info', value ? 'EyadVault will start with Windows.' : 'EyadVault won’t start with Windows.');
+      if (key === 'scanOnStartup') toast('info', value ? 'EyadVault will rescan your launchers on startup.' : 'Startup rescan turned off.');
+    } catch (err) {
+      toast('err', 'Could not save that setting.');
+    }
+  }
+
+  /* ================================================================== */
+  /*  Add-game actions                                                   */
+  /* ================================================================== */
+
+  async function pickExe() {
+    if (ui.modal !== 'add' || !ui.add) return;
+    try {
+      const res = await API.pickExe();
+      if (!res || !res.ok) {
+        if (res && res.error) toast('err', res.error);
+        return;
+      }
+      const a = ui.add;
+      if (!a) return;
+      a.path = res.path;
+      a.error = '';
+      if (!a.titleTouched || !a.title) a.title = res.suggestedTitle || prettifyName(res.path);
+      GV.renderModal();
+      const t = $('#add-title');
+      if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    } catch (err) {
+      toast('err', 'Could not open the file picker.');
+    }
+  }
+
+  function handleDroppedPath(p) {
+    if (ui.modal !== 'add' || !ui.add || !p) return;
+    const a = ui.add;
+    if (!/\.(exe|lnk|bat|cmd|url)$/i.test(p)) {
+      a.error = 'Pick a game’s .exe or a shortcut (.lnk) to add.';
+      GV.renderModal();
+      return;
+    }
+    a.path = p;
+    a.error = '';
+    if (!a.titleTouched || !a.title) a.title = prettifyName(p);
+    GV.renderModal();
+    const t = $('#add-title');
+    if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+  }
+
+  async function submitAdd() {
+    const a = ui.add;
+    if (!a) return;
+    if (!a.path) {
+      a.error = 'Choose a game file first.';
+      GV.renderModal();
+      return;
+    }
+    const title = String(a.title || '').trim() || prettifyName(a.path);
+    const btn = $('#add-submit');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await API.addCustom({ path: a.path, title, args: a.args || '' });
+      if (!res || !res.ok) {
+        a.error = (res && res.error) || 'Could not add that game.';
+        GV.renderModal();
+        return;
+      }
+      if (res.state) setState(res.state);
+      GV.closeModal();
+      toast('ok', `Added “${res.title || title}” to your vault.`);
+    } catch (err) {
+      a.error = 'Could not add that game: ' + ((err && err.message) || err);
+      GV.renderModal();
+    }
+  }
+
+  /* ================================================================== */
+  /*  Scanning                                                           */
+  /* ================================================================== */
+
+  async function doScan() {
+    if (GV.scanning) return null;
+    GV.scanning = true;
+    GV.renderTopbarState();
+    if (!GV.state || !GV.state.library) GV.renderContent();
+    try {
+      const res = await API.scan({});
+      if (res && res.library !== undefined) setState(res);
+      await delay(40);
+      return res;
+    } catch (err) {
+      toast('err', 'Scan failed: ' + ((err && err.message) || err));
+      return null;
+    } finally {
+      GV.scanning = false;
+      GV.renderTopbarState();
+      if (ui.modal === 'settings') GV.updateSettingsModal();
+    }
+  }
+
+  async function rescan() {
+    if (GV.scanning) return;
+    const res = await doScan();
+    if (res) {
+      const list = (res.library && res.library.games ? res.library.games : []).filter((g) => !g.hidden);
+      toast('ok', `Library refreshed — ${list.length} ${GV.plural(list.length, 'game')} in your vault.`);
+    }
+  }
+
+  /* ================================================================== */
+  /*  Action dispatcher                                                  */
+  /* ================================================================== */
+
+  function handleAction(action, target) {
+    const id = target.dataset.id || '';
+    switch (action) {
+      case 'set-filter':
+        ui.filter = target.dataset.filter || 'all';
+        scrollTop();
+        GV.renderSidebar();
+        GV.renderContent();
+        break;
+      case 'clear-search': clearSearch(); break;
+      case 'show-all':
+        ui.filter = 'all';
+        ui.search = '';
+        { const inp = $('#search'); if (inp) inp.value = ''; }
+        scrollTop();
+        renderAll();
+        break;
+      case 'open-add': GV.openAdd(); break;
+      case 'open-settings': GV.openSettings(); break;
+      case 'close-modal': GV.closeModal(); break;
+      case 'detail': GV.openDetail(id); break;
+      case 'fav': toggleFav(id); break;
+      case 'play':
+      case 'install': {
+        const g = allGames().find((x) => x.id === id);
+        if (g) launchOrInstall(g);
+        break;
+      }
+      case 'uninstall': uninstallGame(id); break;
+      case 'open-folder': openFolder(id); break;
+      case 'hide-game': hideGame(id); break;
+      case 'unhide-game': unhideGame(id); break;
+      case 'rename-start': {
+        const g = allGames().find((x) => x.id === id);
+        if (g) { ui.renaming = true; ui.renameValue = g.title; GV.renderModal(); }
+        break;
+      }
+      case 'rename-cancel': ui.renaming = false; ui.renameValue = ''; GV.renderModal(); break;
+      case 'rename-save': saveRename(id); break;
+      case 'remove-custom': removeCustom(id); break;
+      case 'select-account': selectAccount(id); break;
+      case 'save-key': saveApiKey(); break;
+      case 'clear-key': clearApiKey(); break;
+      case 'sync-steam': syncSteamNow(); break;
+      case 'toggle-setting': toggleSetting(target.dataset.key, target.getAttribute('aria-checked') !== 'true'); break;
+      case 'open-link': openLink(target.dataset.url); break;
+      case 'rescan': rescan(); break;
+      case 'pick-exe': if (ui.modal === 'add') pickExe(); break;
+      case 'add-submit': submitAdd(); break;
+      default: break;
+    }
+  }
+
+  function onActionClick(e) {
+    const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+    if (!target) return;
+    const action = target.dataset.action;
+    if (action === 'backdrop') {
+      if (e.target === target) GV.closeModal();
+      return;
+    }
+    if (target.disabled) return;
+    handleAction(action, target);
+  }
+
+  /* ================================================================== */
+  /*  Static wiring                                                      */
+  /* ================================================================== */
+
+  function bindStatic() {
+    // Inject icons into the static shell.
+    const iconMap = {
+      'search-ico': 'search',
+      'search-clear': 'x',
+      'sort-chev': 'chevronDown',
+      'view-grid': 'grid',
+      'view-list': 'list',
+      'btn-scan': 'refresh',
+      'btn-settings': 'settings',
+      'boot-mark': 'logo',
+    };
+    Object.keys(iconMap).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = svg(iconMap[id]);
+    });
+
+    const search = $('#search');
+    search.addEventListener('input', () => {
+      ui.search = search.value;
+      GV.renderTopbarState();
+      GV.renderContent();
+    });
+    $('#search-clear').addEventListener('click', clearSearch);
+
+    $('#sort').addEventListener('change', (e) => {
+      ui.sort = e.target.value;
+      GV.renderContent();
+    });
+    $('#view-grid').addEventListener('click', () => { ui.view = 'grid'; GV.renderTopbarState(); GV.renderContent(); });
+    $('#view-list').addEventListener('click', () => { ui.view = 'list'; GV.renderTopbarState(); GV.renderContent(); });
+    $('#btn-scan').addEventListener('click', rescan);
+    $('#btn-settings').addEventListener('click', () => GV.openSettings());
+
+    $('#sidebar').addEventListener('click', onActionClick);
+    $('#content').addEventListener('click', onActionClick);
+    $('#modal-root').addEventListener('click', onActionClick);
+    $('#modal-root').addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'rename-input') ui.renameValue = e.target.value;
+    });
+
+    // Drag & drop for the add-game modal.
+    const modalRoot = $('#modal-root');
+    modalRoot.addEventListener('dragover', (e) => {
+      if (ui.modal !== 'add') return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      const dz = $('#dropzone');
+      if (dz) dz.classList.add('dragover');
+    });
+    modalRoot.addEventListener('dragleave', (e) => {
+      if (ui.modal !== 'add') return;
+      const dz = $('#dropzone');
+      if (dz && (!e.relatedTarget || !dz.contains(e.relatedTarget))) dz.classList.remove('dragover');
+    });
+    modalRoot.addEventListener('drop', (e) => {
+      if (ui.modal !== 'add') return;
+      e.preventDefault();
+      const dz = $('#dropzone');
+      if (dz) dz.classList.remove('dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (!file) return;
+      let p = '';
+      try { p = API.getPathForFile(file); } catch { p = ''; }
+      if (!p) { toast('err', 'Couldn’t read that file. Click the box to browse instead.'); return; }
+      handleDroppedPath(p);
+    });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('drop', (e) => e.preventDefault());
+
+    window.addEventListener('keydown', (e) => {
+      const t = e.target;
+      const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+
+      if (e.key === 'Enter' && t && t.id === 'rename-input') {
+        e.preventDefault();
+        saveRename(ui.detailId);
+        return;
+      }
+      if (e.key === 'Enter' && t && (t.id === 'add-title' || t.id === 'add-args')) {
+        e.preventDefault();
+        const btn = $('#add-submit');
+        if (btn && !btn.disabled) submitAdd();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (ui.modal) {
+          if (ui.renaming) { ui.renaming = false; ui.renameValue = ''; GV.renderModal(); return; }
+          e.preventDefault();
+          GV.closeModal();
+          return;
+        }
+        if (ui.search) { clearSearch(); return; }
+        return;
+      }
+      if ((e.key === '/' || ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k'))) && !typing && !ui.modal) {
+        e.preventDefault();
+        const inp = $('#search');
+        if (inp) { inp.focus(); inp.select(); }
+        return;
+      }
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+        e.preventDefault();
+        if (!ui.modal) rescan();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (t && t.matches && t.matches('.poster-card, .list-row, .recent-card, .dropzone')) {
+          e.preventDefault();
+          t.click();
+        }
+      }
+    });
+  }
+
+  /* ================================================================== */
+  /*  Smoke-test mode                                                    */
+  /* ================================================================== */
+
+  function smokeGame() {
+    const all = allGames();
+    return all.find((g) => g.launcher === 'steam' && g.installed) || all.find((g) => g.installed) || all[0] || null;
+  }
+
+  function imagesSettled() {
+    const roots = [$('#content'), $('#modal-root')].filter(Boolean);
+    const imgs = [];
+    roots.forEach((r) => $$('img[data-img][data-hydrated]', r).forEach((img) => imgs.push(img)));
+    return imgs.every((img) => img.classList.contains('is-loaded') || img.classList.contains('is-failed') || img.hidden);
+  }
+
+  async function settleImages(maxMs) {
+    const start = Date.now();
+    while (Date.now() - start < maxMs) {
+      if (imagesSettled()) return true;
+      await delay(120);
+    }
+    return false;
+  }
+
+  async function waitUntil(fn, maxMs) {
+    const start = Date.now();
+    while (Date.now() - start < maxMs) {
+      if (fn()) return true;
+      await delay(80);
+    }
+    return false;
+  }
+
+  async function runSmoke(action) {
+    await delay(200);
+    if (action === 'detail') {
+      const g = smokeGame();
+      if (g) {
+        GV.openDetail(g.id);
+        await waitUntil(() => !ui.detailLoading[g.id] || Boolean(ui.details[g.id]), 4500);
+        await delay(120);
+      }
+    } else if (action === 'settings') {
+      GV.openSettings();
+    } else if (action === 'add') {
+      GV.openAdd();
+    } else if (action === 'list') {
+      ui.view = 'list';
+      renderAll();
+    } else if (action === 'scrolldown') {
+      const c = $('#content');
+      if (c) c.scrollTop = 560;
+    } else if (action === 'empty') {
+      ui.search = 'zzzz-no-match';
+      const inp = $('#search');
+      if (inp) inp.value = ui.search;
+      renderAll();
+    } else if (action === 'favorites') {
+      ui.filter = 'favorites';
+      renderAll();
+    } else if (action === 'recent') {
+      ui.filter = 'recent';
+      renderAll();
+    } else if (action === 'installed') {
+      ui.filter = 'installed';
+      renderAll();
+    } else if (action === 'uninstalled') {
+      ui.filter = 'uninstalled';
+      renderAll();
+    } else if (action === 'uninstalled-detail') {
+      const g = allGames().find((x) => x.launcher === 'steam' && !x.installed && x.canInstall);
+      if (g) {
+        GV.openDetail(g.id);
+        await waitUntil(() => !ui.detailLoading[g.id] || Boolean(ui.details[g.id]), 4500);
+        await delay(120);
+      }
+    }
+    await delay(150);
+    const settled = await settleImages(5500);
+    await delay(500);
+    if (API && API.smokeReady) {
+      API.smokeReady({
+        errors: GV.errors.slice(),
+        info: {
+          action,
+          games: GV.state && GV.state.library ? GV.state.library.games.length : 0,
+          uninstalled: allGames().filter((g) => !g.installed).length,
+          shown: filteredGames().length,
+          modal: ui.modal,
+          filter: ui.filter,
+          view: ui.view,
+          imagesSettled: settled,
+          detailsLoaded: Object.keys(ui.details).length,
+        },
+      });
+    }
+  }
+
+  /* ================================================================== */
+  /*  Boot                                                               */
+  /* ================================================================== */
+
+  async function init() {
+    bindStatic();
+    let s;
+    try {
+      s = await API.getState();
+    } catch (err) {
+      GV.errors.push('getState failed: ' + ((err && err.message) || err));
+      const txt = $('.boot-text');
+      if (txt) txt.textContent = 'Could not start EyadVault. Close and reopen the app.';
+      return;
+    }
+    GV.state = s;
+    document.body.classList.add('ready');
+    const boot = $('#boot');
+    if (boot) boot.classList.add('hide');
+    renderAll();
+
+    API.onState((next) => {
+      if (next && next.library !== undefined) setState(next);
+    });
+
+    const needScan = !s.library || !s.settings || s.settings.scanOnStartup !== false;
+    if (needScan) await doScan();
+    await delay(80);
+
+    const smoke = new URLSearchParams(location.search).get('smoke');
+    if (smoke) await runSmoke(smoke);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

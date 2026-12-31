@@ -1,0 +1,32 @@
+'use strict';
+
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('eyadvault', {
+  getState: () => ipcRenderer.invoke('gv:get-state'),
+  scan: (opts) => ipcRenderer.invoke('gv:scan', opts || {}),
+  launch: (id) => ipcRenderer.invoke('gv:launch', id),
+  install: (id) => ipcRenderer.invoke('gv:install', id),
+  uninstall: (id) => ipcRenderer.invoke('gv:uninstall', id),
+  openFolder: (id) => ipcRenderer.invoke('gv:open-folder', id),
+  pickExe: () => ipcRenderer.invoke('gv:pick-exe'),
+  addCustom: (data) => ipcRenderer.invoke('gv:add-custom', data),
+  removeCustom: (id) => ipcRenderer.invoke('gv:remove-custom', id),
+  renameCustom: (id, title) => ipcRenderer.invoke('gv:rename-custom', { id, title }),
+  toggleFavorite: (id) => ipcRenderer.invoke('gv:toggle-favorite', id),
+  toggleHidden: (id) => ipcRenderer.invoke('gv:toggle-hidden', id),
+  saveSettings: (patch) => ipcRenderer.invoke('gv:save-settings', patch),
+  syncSteam: () => ipcRenderer.invoke('gv:sync-steam'),
+  getDetails: (id) => ipcRenderer.invoke('gv:game-details', id),
+  openExternal: (url) => ipcRenderer.invoke('gv:open-external', url),
+  onState: (cb) => {
+    const listener = (_event, state) => { try { cb(state); } catch (err) { console.error(err); } };
+    ipcRenderer.on('gv:state', listener);
+    return () => ipcRenderer.removeListener('gv:state', listener);
+  },
+  smokeReady: (info) => ipcRenderer.send('gv:smoke-ready', info || {}),
+  getPathForFile: (file) => {
+    try { return webUtils.getPathForFile(file) || ''; } catch { return ''; }
+  },
+  platform: process.platform,
+});
