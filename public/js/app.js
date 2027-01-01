@@ -1,10 +1,10 @@
-/* EyadVault renderer — actions, event wiring, scanning and smoke-test hooks. */
+/* EyadVault renderer - actions, event wiring, scanning and smoke-test hooks. */
 (function () {
   'use strict';
 
   const GV = window.GV;
   const API = window.eyadvault;
-  const { $, $$, svg, esc, delay, setState, toast, allGames, filteredGames, prettifyName, baseName } = GV;
+  const { $, $$, svg, esc, delay, setState, toast, allGames, filteredGames, prettifyName, baseName, gameNote } = GV;
   const ui = GV.ui;
 
   /* ================================================================== */
@@ -48,12 +48,12 @@
     try {
       if (!game.installed && game.canInstall) {
         const res = await API.install(game.id);
-        if (res && res.ok) toast('info', `${res.message || `Opening Steam to install ${game.title}…`} EyadVault refreshes when Steam finishes.`, { ttl: 5200 });
+        if (res && res.ok) toast('info', res.message || `Starting the installation of ${game.title}... EyadVault refreshes when it finishes.`, { ttl: 5200 });
         else toast('err', (res && res.error) || 'Could not start the installation.');
         return;
       }
       const res = await API.launch(game.id);
-      if (res && res.ok) toast('ok', res.message || `Launching ${game.title}…`);
+      if (res && res.ok) toast('ok', res.message || `Launching ${game.title}...`);
       else toast('err', (res && res.error) || `Could not launch ${game.title}.`);
     } catch (err) {
       toast('err', 'Could not launch the game: ' + ((err && err.message) || err));
@@ -67,7 +67,7 @@
     GV.launchBusy.add(id);
     try {
       const res = await API.uninstall(id);
-      if (res && res.ok) toast('info', res.message || 'Opening the launcher to uninstall this game…', { ttl: 5200 });
+      if (res && res.ok) toast('info', res.message || 'Starting the uninstall...', { ttl: 5200 });
       else toast('err', (res && res.error) || 'Could not start the uninstall.');
     } catch (err) {
       toast('err', 'Could not start the uninstall: ' + ((err && err.message) || err));
@@ -78,11 +78,36 @@
 
   async function toggleFav(id) {
     try {
-      const res = await API.toggleFavorite(id);
+      const g = GV.mergedGameForId(id);
+      const ids = g && g.variants ? g.variants.map((v) => v.id) : [id];
+      const res = ids.length > 1
+        ? await API.setGroupFavorite(ids, !(g && g.favorite))
+        : await API.toggleFavorite(id);
       if (res && res.state) setState(res.state);
-      if (res && res.ok) toast(res.favorite ? 'ok' : 'info', res.favorite ? 'Added to favorites.' : 'Removed from favorites.', { ttl: 2200 });
+      const isFav = Boolean(res && (res.favorite !== undefined ? res.favorite : res.value));
+      if (res && res.ok) toast(isFav ? 'ok' : 'info', isFav ? 'Added to favorites.' : 'Removed from favorites.', { ttl: 2200 });
     } catch (err) {
       toast('err', 'Could not update favorites.');
+    }
+  }
+
+  async function changeVersion(id) {
+    const group = GV.mergedGameForId(id);
+    if (!group) return;
+    if (group.id === id) return;
+    try {
+      const res = await API.setPreferredVersion(group.groupKey, id);
+      if (!res || !res.ok) {
+        toast('err', (res && res.error) || 'Could not switch version.');
+        return;
+      }
+      if (res.state) setState(res.state);
+      GV.openDetail(id);
+      const picked = allGames().find((g) => g.id === id);
+      const label = picked ? GV.lcInfo(picked.launcher).name : '';
+      toast('ok', label ? `Now using the ${label} version.` : 'Version updated.', { ttl: 2400 });
+    } catch (err) {
+      toast('err', 'Could not switch version.');
     }
   }
 
@@ -97,7 +122,9 @@
 
   async function hideGame(id) {
     try {
-      const res = await API.toggleHidden(id);
+      const g = GV.mergedGameForId(id);
+      const ids = g && g.variants ? g.variants.map((v) => v.id) : [id];
+      const res = ids.length > 1 ? await API.setGroupHidden(ids, true) : await API.toggleHidden(id);
       if (res && res.state) setState(res.state);
       GV.closeModal();
       toast('info', 'Hidden from your library. You can restore it any time in Settings.');
@@ -108,7 +135,9 @@
 
   async function unhideGame(id) {
     try {
-      const res = await API.toggleHidden(id);
+      const g = GV.mergedGameForId(id);
+      const ids = g && g.variants ? g.variants.map((v) => v.id) : [id];
+      const res = ids.length > 1 ? await API.setGroupHidden(ids, false) : await API.toggleHidden(id);
       if (res && res.state) setState(res.state);
       toast('ok', 'Game restored to your library.');
     } catch (err) {
@@ -152,6 +181,63 @@
     API.openExternal(url).catch(() => {});
   }
 
+  async function setRating(key, rating) {
+    if (!key) return;
+    const g = allGames().find((x) => x.groupKey === key);
+    const value = g && Number(g.rating) === Number(rating) ? 0 : Number(rating) || 0;
+    try {
+      const res = await API.setGroupMeta(key, { rating: value });
+      if (!res || !res.ok) { toast('err', (res && res.error) || 'Could not save your rating.'); return; }
+      if (res.state) setState(res.state);
+      toast('ok', value > 0 ? `Rated ${value} out of 5.` : 'Rating cleared.', { ttl: 2000 });
+    } catch (err) {
+      toast('err', 'Could not save your rating.');
+    }
+  }
+
+  async function saveNote(key) {
+    if (!key) return;
+    let value = Object.prototype.hasOwnProperty.call(ui.noteDrafts, key) ? ui.noteDrafts[key] : null;
+    if (value === null) {
+      const el = $$('[data-note-key]').find((x) => x.dataset.noteKey === key);
+      if (el) value = el.value;
+      else {
+        const g = allGames().find((x) => x.groupKey === key);
+        value = g ? gameNote(g) : '';
+      }
+    }
+    try {
+      const res = await API.setGroupMeta(key, { note: value });
+      if (!res || !res.ok) { toast('err', (res && res.error) || 'Could not save your note.'); return; }
+      const stored = res.state && res.state.settings && res.state.settings.notes ? (res.state.settings.notes[key] || '') : String(value || '');
+      ui.noteDrafts[key] = stored;
+      if (res.state) setState(res.state);
+      toast('ok', stored.trim() ? 'Note saved.' : 'Note cleared.', { ttl: 2200 });
+    } catch (err) {
+      toast('err', 'Could not save your note.');
+    }
+  }
+  GV.setRating = setRating;
+  GV.saveNote = saveNote;
+
+  function handleFocusSelect(id) {
+    const g = GV.mergedGameForId(id);
+    if (!g) return;
+    ui.focusKey = g.groupKey;
+    GV.ensureDetails(g);
+    if (GV.updateAmbient) GV.updateAmbient(g);
+    scrollTop();
+    GV.renderContent();
+  }
+
+  function shiftShot(delta) {
+    if (ui.modal !== 'shot' || !ui.shot || !ui.shot.urls) return;
+    const next = Math.max(0, Math.min(ui.shot.urls.length - 1, ui.shot.index + delta));
+    if (next === ui.shot.index) return;
+    ui.shot.index = next;
+    GV.renderModal();
+  }
+
   /* ================================================================== */
   /*  Settings actions                                                   */
   /* ================================================================== */
@@ -162,7 +248,7 @@
       const res = await API.saveSettings({ steamId });
       if (res && res.state) setState(res.state);
       const hasKey = Boolean(res && res.state && res.state.library && res.state.library.steamSync && res.state.library.steamSync.hasApiKey);
-      if (hasKey) toast('info', 'Switched Steam account. Syncing owned games…');
+      if (hasKey) toast('info', 'Switched Steam account. Syncing owned games...');
       else toast('ok', 'Steam account selected.');
     } catch (err) {
       toast('err', 'Could not switch Steam account.');
@@ -175,7 +261,7 @@
     const key = input.value.trim();
     if (!key) { toast('err', 'Paste your Steam Web API key first.'); input.focus(); return; }
     if (!/^[0-9a-fA-F]{32}$/.test(key)) {
-      toast('err', 'That doesn’t look like a Steam Web API key — keys are 32 letters and numbers.');
+      toast('err', 'That does not look like a Steam Web API key - keys are 32 letters and numbers.');
       input.focus();
       return;
     }
@@ -183,7 +269,7 @@
       const res = await API.saveSettings({ steamApiKey: key });
       input.value = '';
       if (res && res.state) setState(res.state);
-      toast('ok', 'Steam API key saved securely. Syncing your owned games…');
+      toast('ok', 'Steam API key saved securely. Syncing your owned games...');
     } catch (err) {
       toast('err', 'Could not save the API key.');
     }
@@ -204,7 +290,6 @@
     if (syncingLocal) return;
     syncingLocal = true;
     try {
-      // Optimistically show the syncing state while the main process talks to Steam.
       const s = GV.state;
       if (s && s.library && s.library.steamSync) {
         s.library.steamSync.syncing = true;
@@ -227,7 +312,7 @@
     try {
       const res = await API.saveSettings({ [key]: Boolean(value) });
       if (res && res.state) setState(res.state);
-      if (key === 'startWithWindows') toast('info', value ? 'EyadVault will start with Windows.' : 'EyadVault won’t start with Windows.');
+      if (key === 'startWithWindows') toast('info', value ? 'EyadVault will start with Windows.' : 'EyadVault will not start with Windows.');
       if (key === 'scanOnStartup') toast('info', value ? 'EyadVault will rescan your launchers on startup.' : 'Startup rescan turned off.');
     } catch (err) {
       toast('err', 'Could not save that setting.');
@@ -263,7 +348,7 @@
     if (ui.modal !== 'add' || !ui.add || !p) return;
     const a = ui.add;
     if (!/\.(exe|lnk|bat|cmd|url)$/i.test(p)) {
-      a.error = 'Pick a game’s .exe or a shortcut (.lnk) to add.';
+      a.error = 'Pick a game\'s .exe or a shortcut (.lnk) to add.';
       GV.renderModal();
       return;
     }
@@ -295,7 +380,7 @@
       }
       if (res.state) setState(res.state);
       GV.closeModal();
-      toast('ok', `Added “${res.title || title}” to your vault.`);
+      toast('ok', `Added "${res.title || title}" to your vault.`);
     } catch (err) {
       a.error = 'Could not add that game: ' + ((err && err.message) || err);
       GV.renderModal();
@@ -330,10 +415,11 @@
     if (GV.scanning) return;
     const res = await doScan();
     if (res) {
-      const list = (res.library && res.library.games ? res.library.games : []).filter((g) => !g.hidden);
-      toast('ok', `Library refreshed — ${list.length} ${GV.plural(list.length, 'game')} in your vault.`);
+      const merged = allGames().filter((g) => !g.hidden);
+      toast('ok', `Library refreshed - ${merged.length} ${GV.plural(merged.length, 'game')} in your vault.`);
     }
   }
+  GV.rescan = rescan;
 
   /* ================================================================== */
   /*  Action dispatcher                                                  */
@@ -360,7 +446,15 @@
       case 'open-settings': GV.openSettings(); break;
       case 'close-modal': GV.closeModal(); break;
       case 'detail': GV.openDetail(id); break;
+      case 'focus-select': handleFocusSelect(id); break;
       case 'fav': toggleFav(id); break;
+      case 'set-version': changeVersion(id); break;
+      case 'set-rating': setRating(target.dataset.key, Number(target.dataset.rating)); break;
+      case 'save-note': saveNote(target.dataset.key); break;
+      case 'open-shot': GV.openShot(id, Number(target.dataset.index) || 0); break;
+      case 'shot-prev': shiftShot(-1); break;
+      case 'shot-next': shiftShot(1); break;
+      case 'palette-run': GV.runPaletteRow(target.dataset.run); break;
       case 'play':
       case 'install': {
         const g = allGames().find((x) => x.id === id);
@@ -409,44 +503,75 @@
   /* ================================================================== */
 
   function bindStatic() {
-    // Inject icons into the static shell.
     const iconMap = {
       'search-ico': 'search',
       'search-clear': 'x',
       'sort-chev': 'chevronDown',
-      'view-grid': 'grid',
-      'view-list': 'list',
+      'palette-ico': 'command',
+      'view-focus-ico': 'focus',
+      'view-grid-ico': 'grid',
+      'view-list-ico': 'list',
+      'btn-stats': 'chart',
       'btn-scan': 'refresh',
       'btn-settings': 'settings',
-      'boot-mark': 'logo',
     };
     Object.keys(iconMap).forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = svg(iconMap[id]);
     });
+    const bootMark = document.getElementById('boot-mark');
+    if (bootMark) bootMark.innerHTML = '<img src="assets/logo.png" alt="">';
 
     const search = $('#search');
     search.addEventListener('input', () => {
       ui.search = search.value;
       GV.renderTopbarState();
       GV.renderContent();
+      scrollTop();
     });
     $('#search-clear').addEventListener('click', clearSearch);
+    $('#btn-palette').addEventListener('click', () => GV.openPalette(''));
+    $('#btn-stats').addEventListener('click', () => GV.openStats());
 
     $('#sort').addEventListener('change', (e) => {
       ui.sort = e.target.value;
       GV.renderContent();
     });
-    $('#view-grid').addEventListener('click', () => { ui.view = 'grid'; GV.renderTopbarState(); GV.renderContent(); });
-    $('#view-list').addEventListener('click', () => { ui.view = 'list'; GV.renderTopbarState(); GV.renderContent(); });
+    $('#view-focus').addEventListener('click', () => { ui.view = 'focus'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
+    $('#view-grid').addEventListener('click', () => { ui.view = 'grid'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
+    $('#view-list').addEventListener('click', () => { ui.view = 'list'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
     $('#btn-scan').addEventListener('click', rescan);
     $('#btn-settings').addEventListener('click', () => GV.openSettings());
 
     $('#sidebar').addEventListener('click', onActionClick);
     $('#content').addEventListener('click', onActionClick);
     $('#modal-root').addEventListener('click', onActionClick);
+
+    $('#content').addEventListener('input', (e) => {
+      const t = e.target;
+      if (t && t.dataset && t.dataset.noteKey) {
+        ui.noteDrafts[t.dataset.noteKey] = t.value;
+        const status = $('#focus-note-status');
+        if (status && status.id === 'focus-note-status' && $('#focus-note') === t) {
+          status.textContent = 'Unsaved changes';
+        }
+      }
+    });
+
     $('#modal-root').addEventListener('input', (e) => {
-      if (e.target && e.target.id === 'rename-input') ui.renameValue = e.target.value;
+      const t = e.target;
+      if (!t) return;
+      if (t.id === 'rename-input') ui.renameValue = t.value;
+      else if (t.id === 'palette-input') {
+        ui.palette.query = t.value;
+        ui.palette.index = 0;
+        GV.renderModal();
+      } else if (t.dataset && t.dataset.noteKey) {
+        ui.noteDrafts[t.dataset.noteKey] = t.value;
+        const noteBox = t.closest('.detail-note-box');
+        const status = noteBox && noteBox.querySelector('.note-status');
+        if (status) status.textContent = 'Unsaved changes';
+      }
     });
 
     // Drag & drop for the add-game modal.
@@ -472,7 +597,7 @@
       if (!file) return;
       let p = '';
       try { p = API.getPathForFile(file); } catch { p = ''; }
-      if (!p) { toast('err', 'Couldn’t read that file. Click the box to browse instead.'); return; }
+      if (!p) { toast('err', 'Could not read that file. Click the box to browse instead.'); return; }
       handleDroppedPath(p);
     });
     window.addEventListener('dragover', (e) => e.preventDefault());
@@ -483,6 +608,26 @@
       const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (ui.modal === 'palette') GV.closeModal();
+        else GV.openPalette('');
+        return;
+      }
+      if (ui.modal === 'palette' && t && t.id === 'palette-input') {
+        if (e.key === 'ArrowDown') { e.preventDefault(); GV.movePalette(1); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); GV.movePalette(-1); return; }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const active = document.querySelector('.palette-row.active') || document.querySelector('.palette-row');
+          if (active) GV.runPaletteRow(active.dataset.run || '');
+          return;
+        }
+      }
+      if (ui.modal === 'shot') {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); shiftShot(-1); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); shiftShot(1); return; }
+      }
       if (e.key === 'Enter' && t && t.id === 'rename-input') {
         e.preventDefault();
         saveRename(ui.detailId);
@@ -504,7 +649,7 @@
         if (ui.search) { clearSearch(); return; }
         return;
       }
-      if ((e.key === '/' || ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k'))) && !typing && !ui.modal) {
+      if ((e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) && !typing && !ui.modal) {
         e.preventDefault();
         const inp = $('#search');
         if (inp) { inp.focus(); inp.select(); }
@@ -535,9 +680,18 @@
 
   function imagesSettled() {
     const roots = [$('#content'), $('#modal-root')].filter(Boolean);
-    const imgs = [];
-    roots.forEach((r) => $$('img[data-img][data-hydrated]', r).forEach((img) => imgs.push(img)));
-    return imgs.every((img) => img.classList.contains('is-loaded') || img.classList.contains('is-failed') || img.hidden);
+    let settled = true;
+    roots.forEach((r) => {
+      $$('img[data-img][data-hydrated]', r).forEach((img) => {
+        if (!(img.classList.contains('is-loaded') || img.classList.contains('is-failed') || img.hidden)) settled = false;
+      });
+      $$('.shot-card img, .shot-stage img', r).forEach((img) => {
+        if (!img.complete) settled = false;
+      });
+    });
+    const amb = $('#ambient-img');
+    if (amb && amb.getAttribute('src') && !amb.complete) settled = false;
+    return settled;
   }
 
   async function settleImages(maxMs) {
@@ -558,21 +712,31 @@
     return false;
   }
 
+  async function waitDetailsFor(id, maxMs) {
+    await waitUntil(() => !ui.detailLoading[id] || Boolean(ui.details[id]), maxMs || 5000);
+    await delay(120);
+  }
+
   async function runSmoke(action) {
     await delay(200);
     if (action === 'detail') {
       const g = smokeGame();
       if (g) {
         GV.openDetail(g.id);
-        await waitUntil(() => !ui.detailLoading[g.id] || Boolean(ui.details[g.id]), 4500);
-        await delay(120);
+        await waitDetailsFor(g.id, 4500);
       }
     } else if (action === 'settings') {
       GV.openSettings();
     } else if (action === 'add') {
       GV.openAdd();
+    } else if (action === 'grid') {
+      ui.view = 'grid';
+      renderAll();
     } else if (action === 'list') {
       ui.view = 'list';
+      renderAll();
+    } else if (action === 'focus') {
+      ui.view = 'focus';
       renderAll();
     } else if (action === 'scrolldown') {
       const c = $('#content');
@@ -581,6 +745,12 @@
       ui.search = 'zzzz-no-match';
       const inp = $('#search');
       if (inp) inp.value = ui.search;
+      renderAll();
+    } else if (action === 'typo') {
+      ui.search = 'deadlok';
+      const inp = $('#search');
+      if (inp) inp.value = ui.search;
+      ui.view = 'grid';
       renderAll();
     } else if (action === 'favorites') {
       ui.filter = 'favorites';
@@ -596,26 +766,91 @@
       renderAll();
     } else if (action === 'uninstalled-detail') {
       const g = allGames().find((x) => x.launcher === 'steam' && !x.installed && x.canInstall);
+      if (g) { GV.openDetail(g.id); await waitDetailsFor(g.id, 4500); }
+    } else if (action === 'epic') {
+      ui.filter = 'launcher:epic';
+      ui.view = 'grid';
+      renderAll();
+    } else if (action === 'epic-detail') {
+      const g = allGames().find((x) => x.launcher === 'epic' && !x.installed && x.canInstall)
+        || allGames().find((x) => x.launcher === 'epic');
+      if (g) { GV.openDetail(g.id); await waitDetailsFor(g.id, 4500); }
+    } else if (action === 'palette') {
+      GV.openPalette('contr');
+    } else if (action === 'palette-empty') {
+      GV.openPalette('');
+    } else if (action === 'stats') {
+      GV.openStats();
+    } else if (action === 'shot') {
+      const g = allGames().find((x) => x.steamAppId && x.installed) || allGames().find((x) => x.steamAppId);
+      if (g) {
+        GV.ensureDetails(g);
+        await waitDetailsFor(g.id, 5000);
+        if (ui.details[g.id] && ui.details[g.id].screenshots && ui.details[g.id].screenshots.length) {
+          GV.openShot(g.id, 0);
+        }
+      }
+    } else if (action === 'personal') {
+      const g = smokeGame();
+      if (g) {
+        await API.setGroupMeta(g.groupKey, { rating: 4, note: 'Finish the co-op campaign this weekend.' });
+        const res = await API.getState();
+        if (res && res.library) setState(res);
+        await delay(180);
+        ui.view = 'focus';
+        ui.focusKey = g.groupKey;
+        renderAll();
+      }
+    } else if (action === 'versions' || action === 'versions-switch') {
+      const g = allGames().find((x) => x.versionCount > 1);
       if (g) {
         GV.openDetail(g.id);
-        await waitUntil(() => !ui.detailLoading[g.id] || Boolean(ui.details[g.id]), 4500);
-        await delay(120);
+        await waitDetailsFor(g.id, 4500);
+        await delay(150);
+        if (action === 'versions-switch') {
+          const alt = g.variants.find((v) => v.id !== g.id);
+          if (alt) {
+            await changeVersion(alt.id);
+            await waitDetailsFor(alt.id, 4500);
+            await delay(250);
+          }
+        }
       }
     }
     await delay(150);
     const settled = await settleImages(5500);
     await delay(500);
     if (API && API.smokeReady) {
+      const raws = GV.rawAllGames();
+      const merged = allGames();
+      const detailGame = ui.detailId ? GV.mergedGameForId(ui.detailId) : null;
+      const focusGame = merged.find((g) => g.groupKey === ui.focusKey) || null;
       API.smokeReady({
         errors: GV.errors.slice(),
         info: {
           action,
-          games: GV.state && GV.state.library ? GV.state.library.games.length : 0,
-          uninstalled: allGames().filter((g) => !g.installed).length,
+          games: raws.length,
+          uninstalled: raws.filter((g) => !g.installed).length,
+          epic: raws.filter((g) => g.launcher === 'epic').length,
+          epicUninstalled: raws.filter((g) => g.launcher === 'epic' && !g.installed).length,
           shown: filteredGames().length,
+          mergedGames: merged.length,
+          multiVersion: merged.filter((g) => g.versionCount > 1).length,
           modal: ui.modal,
           filter: ui.filter,
           view: ui.view,
+          detailId: ui.detailId || '',
+          focusKey: ui.focusKey || '',
+          focusTitle: focusGame ? focusGame.title : '',
+          detailTitle: detailGame ? detailGame.title : '',
+          rating: detailGame ? detailGame.rating : (focusGame ? focusGame.rating : 0),
+          noteLength: detailGame ? String(detailGame.note || '').length : (focusGame ? String(focusGame.note || '').length : 0),
+          screenshots: document.querySelectorAll('.shot-card:not(.shot-more)').length,
+          gridGroups: document.querySelectorAll('.poster-group').length,
+          paletteRows: document.querySelectorAll('.palette-row').length,
+          skeletons: document.querySelectorAll('.desc-skeleton').length,
+          descStart: ((document.querySelector('#detail-desc') || {}).textContent || '').slice(0, 24),
+          ambientArt: Boolean($('#ambient') && $('#ambient').classList.contains('has-art')),
           imagesSettled: settled,
           detailsLoaded: Object.keys(ui.details).length,
         },

@@ -81,6 +81,9 @@ const DEFAULT_STORE = () => ({
   lastSyncError: '',
   scanOnStartup: true,
   startWithWindows: false,
+  preferredVersions: {},
+  ratings: {},
+  notes: {},
 });
 
 let store = DEFAULT_STORE();
@@ -95,6 +98,9 @@ function loadStore() {
     if (!Array.isArray(store.customGames)) store.customGames = [];
     if (!store.playHistory || typeof store.playHistory !== 'object') store.playHistory = {};
     if (!store.steamProfiles || typeof store.steamProfiles !== 'object') store.steamProfiles = {};
+    if (!store.preferredVersions || typeof store.preferredVersions !== 'object' || Array.isArray(store.preferredVersions)) store.preferredVersions = {};
+    if (!store.ratings || typeof store.ratings !== 'object' || Array.isArray(store.ratings)) store.ratings = {};
+    if (!store.notes || typeof store.notes !== 'object' || Array.isArray(store.notes)) store.notes = {};
   } catch {
     store = DEFAULT_STORE();
   }
@@ -142,6 +148,9 @@ function sanitizeSettings() {
     playHistory: store.playHistory,
     scanOnStartup: store.scanOnStartup,
     startWithWindows: store.startWithWindows,
+    preferredVersions: store.preferredVersions || {},
+    ratings: store.ratings || {},
+    notes: store.notes || {},
     steam: {
       steamId: store.steam.steamId || '',
       hasApiKey: Boolean(getSteamApiKey()),
@@ -175,6 +184,12 @@ function effectiveSteamId() {
 function localSteamArt(appid) {
   const idx = rawScan && rawScan.localSteam && rawScan.localSteam.artIndex;
   return (idx && idx[appid]) || null;
+}
+
+function epicLocalDetails(appName) {
+  const details = rawScan && rawScan.localEpic && rawScan.localEpic.details;
+  if (!details || !appName) return null;
+  return details[String(appName).toLowerCase()] || null;
 }
 
 function applyOwnedSteam(lib, cache) {
@@ -250,6 +265,62 @@ function applyLocalSteam(lib, localSteam) {
   }
 }
 
+/**
+ * Adds the Epic games found in this PC's local Epic Launcher caches that aren't
+ * installed, so owned-but-uninstalled Epic titles show up without an API key.
+ */
+function applyLocalEpic(lib, localEpic) {
+  const existing = new Set(lib.games
+    .filter((g) => g.launcher === 'epic')
+    .map((g) => String(g.epicAppName || g.id.replace(/^epic:/i, '')).toLowerCase()));
+  for (const a of (localEpic && localEpic.games) || []) {
+    const appName = String((a && a.appName) || '').trim();
+    const title = cleanTitle(a && a.title);
+    if (!appName || !title) continue;
+    const key = appName.toLowerCase();
+    if (existing.has(key)) continue;
+    existing.add(key);
+    const ns = a.namespace || appName;
+    const itemId = a.catalogItemId || appName;
+    const idPart = `${encodeURIComponent(ns)}%3A${encodeURIComponent(itemId)}%3A${encodeURIComponent(appName)}`;
+    const launchUrl = a.launchUrl || `com.epicgames.launcher://apps/${idPart}?action=launch&silent=true`;
+    const installUrl = a.installUrl || `com.epicgames.launcher://apps/${idPart}?action=install&silent=true`;
+    lib.games.push({
+      id: `epic:${appName}`,
+      title,
+      launcher: 'epic',
+      launcherName: 'Epic Games',
+      installed: false,
+      owned: true,
+      steamAppId: null,
+      epicAppName: appName,
+      installDir: '',
+      exe: null,
+      launch: {
+        type: 'epic',
+        url: launchUrl,
+        installUrl,
+        fallbackUrl: a.fallbackUrl || `com.epicgames.launcher://apps/${encodeURIComponent(appName)}?action=launch&silent=true`,
+        appName,
+        namespace: ns,
+        catalogItemId: itemId,
+        installOnly: true,
+      },
+      installUrl,
+      sizeBytes: 0,
+      lastPlayed: null,
+      playtimeMinutes: a.playtimeMinutes || null,
+      playtimeTwoWeeks: 0,
+      canInstall: true,
+      account: null,
+      localArt: (a && a.localArt) || null,
+      coverCandidates: (a && a.coverCandidates) || [],
+      heroCandidates: (a && a.heroCandidates) || [],
+      artCandidates: (a && a.artCandidates) || [],
+    });
+  }
+}
+
 function composeFromRaw(raw) {
   const lib = {
     scannedAt: raw.scannedAt,
@@ -296,8 +367,15 @@ function composeFromRaw(raw) {
   if (showUninstalled) {
     if (apiOwnedValid) applyOwnedSteam(lib, owned);
     else if (raw.localSteam && Array.isArray(raw.localSteam.apps)) applyLocalSteam(lib, raw.localSteam);
+    if (raw.localEpic && Array.isArray(raw.localEpic.games)) applyLocalEpic(lib, raw.localEpic);
   }
   const localUninstalledCount = lib.games.filter((g) => g.launcher === 'steam' && !g.installed && g.localArt).length;
+  const epicUninstalledCount = lib.games.filter((g) => g.launcher === 'epic' && !g.installed).length;
+  lib.epicSync = {
+    account: (lib.accounts.epic && lib.accounts.epic.account) || null,
+    ownedCount: ((lib.accounts.epic && lib.accounts.epic.accounts) || []).reduce((sum, a) => sum + (Number(a.count) || 0), 0),
+    localUninstalledCount: epicUninstalledCount,
+  };
 
   // Favourites, hidden games, play history
   const fav = new Set(store.favorites);
@@ -309,6 +387,7 @@ function composeFromRaw(raw) {
     if (h) {
       if (h.lastPlayed && (!g.lastPlayed || h.lastPlayed > g.lastPlayed)) g.lastPlayed = h.lastPlayed;
       g.launches = h.launches || 0;
+      g.playSessions = Array.isArray(h.sessions) ? h.sessions.slice() : [];
     }
     if (g.iconFile === undefined && iconsById.has(g.id)) g.iconFile = iconsById.get(g.id);
   }
@@ -722,18 +801,24 @@ async function launchGame(id) {
       if (!game.installed) {
         await shell.openExternal(`steam://install/${launch.appId}`);
         queueRefresh(9000);
-        return { ok: true, message: `Opening Steam to install ${game.title}…`, installOnly: true };
+        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
       }
       await shell.openExternal(`steam://rungameid/${launch.appId}`);
-      message = `Launching ${game.title} via Steam…`;
+      message = `Launching ${game.title}…`;
     } else if (launch.type === 'epic') {
+      if (!game.installed) {
+        const url = game.installUrl || launch.installUrl || launch.url;
+        await shell.openExternal(url);
+        queueRefresh(9000);
+        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
+      }
       try {
         await shell.openExternal(launch.url);
       } catch {
         if (!launch.exe) throw new Error('Could not open the Epic Games launcher.');
         await openExeOrFile(launch.exe);
       }
-      message = `Launching ${game.title} via Epic Games…`;
+      message = `Launching ${game.title}…`;
     } else if (launch.type === 'appsfolder') {
       if (launch.appId) {
         await new Promise((resolve, reject) => {
@@ -756,14 +841,14 @@ async function launchGame(id) {
       } catch {
         await openExeOrFile(launch.exe);
       }
-      message = `Launching ${game.title} via Battle.net…`;
+      message = `Launching ${game.title}…`;
     } else if (launch.type === 'uplay') {
       try {
         await shell.openExternal(launch.url);
       } catch {
         await openExeOrFile(launch.exe);
       }
-      message = `Launching ${game.title} via Ubisoft Connect…`;
+      message = `Launching ${game.title}…`;
     } else if (launch.type === 'riot') {
       if (launch.clientExe && isFileSync(launch.clientExe)) {
         await spawnDetached(
@@ -774,13 +859,16 @@ async function launchGame(id) {
       } else {
         await openExeOrFile(launch.exe);
       }
-      message = `Launching ${game.title} via Riot Client…`;
+      message = `Launching ${game.title}…`;
     } else {
       await openExeOrFile(launch.exe || game.exe, launch.args || [], launch.cwd);
     }
 
     const prev = store.playHistory[id] || {};
-    store.playHistory[id] = { lastPlayed: Date.now(), launches: (prev.launches || 0) + 1 };
+    const now = Date.now();
+    const sessions = Array.isArray(prev.sessions) ? prev.sessions.slice(-29) : [];
+    sessions.push(now);
+    store.playHistory[id] = { lastPlayed: now, launches: (prev.launches || 0) + 1, sessions };
     saveStore();
     await refreshAfterStoreChange();
     return { ok: true, message };
@@ -810,6 +898,14 @@ async function installGame(id) {
       await shell.openExternal(`steam://install/${game.steamAppId}`);
       queueRefresh(9000);
       return { ok: true, message: `Opening Steam to install ${game.title}…`, installOnly: true };
+    }
+    if (game.launch && game.launch.type === 'epic') {
+      const url = game.installUrl || game.launch.installUrl || (game.launch.installOnly ? game.launch.url : '');
+      if (url) {
+        await shell.openExternal(url);
+        queueRefresh(9000);
+        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
+      }
     }
     return { ok: false, error: 'This game can only be installed from its own launcher.' };
   } catch (err) {
@@ -881,14 +977,14 @@ async function uninstallGame(id) {
     if (game.launcher === 'steam' && game.steamAppId) {
       await shell.openExternal(`steam://uninstall/${game.steamAppId}`);
       queueRefresh(6000);
-      return { ok: true, message: `Opening Steam to uninstall ${game.title}…`, pending: true };
+      return { ok: true, message: `Starting the uninstall of ${game.title}…`, pending: true };
     }
     if (launch.type === 'epic' && typeof launch.url === 'string' && launch.url.includes('com.epicgames.launcher://')) {
       const url = launch.url.replace(/([?&])action=launch/, '$1action=uninstall');
       if (url !== launch.url) {
         await shell.openExternal(url);
         queueRefresh(6000);
-        return { ok: true, message: `Opening Epic Games to uninstall ${game.title}…`, pending: true };
+        return { ok: true, message: `Starting the uninstall of ${game.title}…`, pending: true };
       }
     }
     if (process.platform === 'win32' && !game.custom) {
@@ -902,7 +998,7 @@ async function uninstallGame(id) {
           }
           await spawnDetached(exe, parts.slice(1), exe.includes('\\') ? path.win32.dirname(exe) : undefined);
           queueRefresh(6000);
-          return { ok: true, message: `Opening the uninstaller for ${game.title}…`, pending: true };
+          return { ok: true, message: `Starting the uninstall of ${game.title}…`, pending: true };
         }
       }
     }
@@ -1010,6 +1106,55 @@ async function toggleHidden(id) {
   return { ok: true, hidden: set.has(id), state: getState() };
 }
 
+function setPreferredVersion(key, id) {
+  const cleanKey = cleanTitle(String(key || '')).toLowerCase().slice(0, 200);
+  const gameId = String(id || '').trim().slice(0, 240);
+  if (!cleanKey || !gameId) return { ok: false, error: 'Choose a version to use.' };
+  const next = { ...(store.preferredVersions || {}) };
+  next[cleanKey] = gameId;
+  store.preferredVersions = next;
+  saveStore();
+  broadcastState();
+  return { ok: true, state: getState() };
+}
+
+async function setGroupIds(field, ids, value) {
+  const cleanIds = [...new Set((Array.isArray(ids) ? ids : []).map((x) => String(x || '').trim()).filter(Boolean))];
+  if (!cleanIds.length) return { ok: false, error: 'No games selected.' };
+  const set = new Set(store[field] || []);
+  if (value) for (const id of cleanIds) set.add(id);
+  else for (const id of cleanIds) set.delete(id);
+  store[field] = [...set];
+  saveStore();
+  await refreshAfterStoreChange();
+  return { ok: true, value: Boolean(value), state: getState() };
+}
+
+async function setGroupMeta(key, patch = {}) {
+  const k = String(key || '').trim().toLowerCase().slice(0, 240);
+  if (!k) return { ok: false, error: 'No game selected.' };
+  if ('rating' in patch) {
+    const raw = Number(patch.rating);
+    if (!Number.isFinite(raw) || raw <= 0) {
+      delete store.ratings[k];
+    } else {
+      const rating = Math.max(0.5, Math.min(5, Math.round(raw * 2) / 2));
+      store.ratings[k] = rating;
+    }
+  }
+  if ('note' in patch) {
+    const note = String(patch.note == null ? '' : patch.note)
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+$/gm, '')
+      .slice(0, 4000);
+    if (note.trim()) store.notes[k] = note;
+    else delete store.notes[k];
+  }
+  saveStore();
+  broadcastState();
+  return { ok: true, state: getState() };
+}
+
 async function saveSettingsPatch(patch = {}) {
   let needsRefresh = false;
   let triggerSync = false;
@@ -1108,6 +1253,22 @@ function registerIpc() {
   ipcMain.handle('gv:rename-custom', async (_e, data) => renameCustomGame(String((data || {}).id || ''), (data || {}).title));
   ipcMain.handle('gv:toggle-favorite', async (_e, id) => toggleFavorite(String(id || '')));
   ipcMain.handle('gv:toggle-hidden', async (_e, id) => toggleHidden(String(id || '')));
+  ipcMain.handle('gv:set-preferred-version', async (_e, payload) => {
+    const p = payload || {};
+    return setPreferredVersion(p.key, p.id);
+  });
+  ipcMain.handle('gv:set-group-favorite', async (_e, payload) => {
+    const p = payload || {};
+    return setGroupIds('favorites', p.ids, Boolean(p.value));
+  });
+  ipcMain.handle('gv:set-group-hidden', async (_e, payload) => {
+    const p = payload || {};
+    return setGroupIds('hidden', p.ids, Boolean(p.value));
+  });
+  ipcMain.handle('gv:set-group-meta', async (_e, payload) => {
+    const p = payload || {};
+    return setGroupMeta(p.key, p.meta || {});
+  });
 
   ipcMain.handle('gv:save-settings', async (_e, patch) => saveSettingsPatch(patch || {}));
   ipcMain.handle('gv:sync-steam', async () => {
@@ -1118,6 +1279,9 @@ function registerIpc() {
   ipcMain.handle('gv:game-details', async (_e, id) => {
     const game = gamesById.get(String(id || ''));
     if (!game) return { error: 'Game not found.' };
+    if (game.launcher === 'epic') {
+      return epicLocalDetails(game.epicAppName) || { description: '' };
+    }
     if (!game.steamAppId) return { description: '' };
     try {
       const d = await meta.fetchSteamDetails(game.steamAppId);
@@ -1174,11 +1338,11 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     show: false,
-    backgroundColor: '#06070d',
+    backgroundColor: '#040810',
     title: APP_NAME,
     icon: path.join(__dirname, 'build', 'icon.ico'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#06070d', symbolColor: '#a9b2c6', height: 46 },
+    titleBarOverlay: { color: '#040810', symbolColor: '#a9b9ca', height: 46 },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

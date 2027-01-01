@@ -8,10 +8,12 @@ EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG,
 
 ## Highlights
 
-- **One unified library** — installed games from every supported launcher plus custom `.exe` / shortcut entries you add yourself.
-- **Owned but not installed, out of the box** — without any API key, EyadVault reads the Steam library cache and app-info already on your PC (`appcache/librarycache` + `appcache/appinfo`) so the Steam games in your library that aren’t installed still show up, complete with box art and hero art.
+- **One unified library** — installed games from every supported source, owned games that aren’t installed, plus custom `.exe` / shortcut entries you add yourself. Everything is shown in a single combined library: no per-launcher tabs, filters or badges in the browsing UI.
+- **Owned but not installed, out of the box** — without any API key, EyadVault reads the local caches already on your PC:
+  - **Steam**: `appcache/librarycache` + `appcache/appinfo`, so Steam library games that aren’t installed show up with box art and hero art.
+  - **Epic Games**: the launcher’s `library-cache.json` + `catalog-cache.json` (plus its cached images), so owned Epic games that aren’t installed show up with covers, hero art, descriptions, genres and playtime.
 - **Optional Steam Web API sync** — paste a free Steam Web API key in Settings for exact per-account ownership and playtime for the selected Steam account. The key is encrypted with Windows DPAPI via Electron `safeStorage` and stored only on this PC.
-- **Install games** — click **Install on Steam** on any not-installed game (card, hero or detail view). EyadVault hands off to `steam://install/<appid>`, Steam shows its normal install dialog, and EyadVault refreshes when the install finishes.
+- **Install games** — click **Install** on any not-installed game (card, hero or detail view). EyadVault hands off to the source’s own install flow (`steam://install/<appid>` or `com.epicgames.launcher://apps/…?action=install`), the normal install dialog appears, and EyadVault refreshes when the install finishes.
 - **Uninstall games** — click **Uninstall** in a game’s detail view:
   - Steam games open Steam’s own uninstall flow (`steam://uninstall/<appid>`).
   - Epic games use Epic’s uninstall action.
@@ -19,16 +21,22 @@ EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG,
   - If no uninstaller can be found, EyadVault tells you where to remove it instead of deleting anything itself.
   - EyadVault never deletes game files on its own.
 - **Launch through the right launcher** — Steam `steam://rungameid/…`, Epic `com.epicgames.launcher://apps/…`, Xbox `shell:AppsFolder\…`, Battle.net, Ubisoft `uplay://`, Riot Client, or the game’s own executable.
-- **Built for a big library** — hero “Jump back in” banner, recently played rail, poster grid and list views, search, sort (recent / name / size / playtime), filters (All, Installed, Favorites, Recent, Not installed + per-launcher), favorites, hide/restore, play history, detail view with Steam store description, stats and cover/hero art.
-- **Cover art that just works** — local Steam library art is preferred (works offline and for brand-new releases), with Steam CDN, Steam appdetails store art and a designed gradient fallback poster when nothing is available.
-- **Local and private** — no accounts, no telemetry, no servers. Settings live in `%APPDATA%\EyadVault`.
+- **One game, one entry** — when you own the same game on more than one source (for example Steam and Epic Games), EyadVault merges the copies into one library entry with a version count. Open the game’s detail view to switch which copy is used; the choice is remembered per game, and favorites, hiding and personal notes apply across all copies. Launcher names appear only inside the detail view’s version picker.
+- **Tidal Glass interface** — a redesigned, ambient glass workspace inspired by modern game launchers but built around EyadVault’s unified library:
+  - **Focus view** (default) keeps your grouped shelves on the left, the selected game’s cover, Play/Install action, screenshots, overview, journal and play timeline in the middle, and rich details on the right, all over a softly blurred backdrop of the selected game’s art.
+  - **Grid view** groups covers by status (Installed / Ready to install), and **List view** presents a compact table with status, rating, playtime, genre and size.
+  - **Ambient art, glass cards and a mint-to-sky accent** come from the EyadVault logo palette, with a floating glass sidebar that still holds only the library filters and account card.
+- **More ways to make it yours** — rate games out of five stars, keep a private journal note per game, browse a play timeline and screenshot lightbox, and open **Library insights** for playtime, storage, favorites, ratings, most-played games, largest installs and recent activity.
+- **Fast to navigate** — typo-tolerant search, `/` to search, `Ctrl+K` command palette for jumping to any game or action, `F5` to rescan, sort by recent / name / rating / playtime / size, filters (All, Installed, Favorites, Recent, Not installed), favorites, hide/restore, and full detail modals with store description, metadata and screenshots.
+- **Cover art that just works** — local Steam and Epic Games art is preferred (works offline and for brand-new releases), with Steam CDN, Epic CDN, Steam appdetails store art and a designed gradient fallback poster when nothing is available.
+- **Local and private** — no accounts, no telemetry, no servers. Settings, ratings, notes and play sessions live in `%APPDATA%\EyadVault`.
 
 ## Supported launchers
 
 | Launcher | Detect installed | Launch | Install | Uninstall |
 | --- | --- | --- | --- | --- |
 | Steam | ✅ | ✅ | ✅ (`steam://install/…`) | ✅ (`steam://uninstall/…`) |
-| Epic Games | ✅ | ✅ | via Epic | ✅ (`action=uninstall`) |
+| Epic Games | ✅ | ✅ | ✅ (`action=install`) | ✅ (`action=uninstall`) |
 | Xbox / Microsoft Store | ✅ | ✅ | via Xbox app | Windows Settings |
 | GOG Galaxy | ✅ | ✅ | via GOG | via GOG |
 | EA app | ✅ | ✅ | via EA | via EA |
@@ -39,7 +47,7 @@ EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG,
 | itch.io | ✅ | ✅ | via itch | via itch |
 | Standalone (Minecraft, Roblox, FiveM, Lunar Client, custom) | ✅ | ✅ | — | registered uninstaller when available |
 
-> Only Steam currently exposes “owned but not installed” games without a key, because Steam caches its library locally. Other launchers show their installed games; add anything else with **Add a game**.
+> Steam and Epic Games both expose “owned but not installed” games without any key or API setup, because their launchers cache the library locally. Other launchers show their installed games; add anything else with **Add a game**.
 
 ## Install (Windows)
 
@@ -69,27 +77,30 @@ Build output goes to `..\eyadvault-dist\` (`EyadVault-Setup.exe`, `win-unpacked\
 
 | Path | Purpose |
 | --- | --- |
-| `%APPDATA%\EyadVault\settings.json` | Favorites, hidden games, custom games, play history, settings, encrypted Steam API key, Steam owned-library cache |
+| `%APPDATA%\EyadVault\settings.json` | Favorites, hidden games, custom games, play history and sessions, ratings, journal notes, preferred versions for duplicate games, settings, encrypted Steam API key, Steam owned-library cache |
 | `%APPDATA%\EyadVault\library-cache.json` | Last scan result, shown instantly on next launch |
 | `%APPDATA%\EyadVault\img-cache\` | Cached cover / hero images downloaded from Steam’s CDN |
 | `%APPDATA%\EyadVault\icon-cache\` | Extracted executable icons for standalone / custom games |
 | `%APPDATA%\EyadVault\meta-cache.json` | Steam store search cache for matching non-Steam games to art |
+| `%LOCALAPPDATA%\com.epicgames.eglv2\` | Read-only source of the local Epic Games library, playtime and cached art |
+| `build/icon.ico` | App / taskbar / installer icon generated from `build/logo.png` |
 
-Network requests are limited to Steam: `store.steampowered.com` (store search, appdetails), `api.steampowered.com` (only when you provide a Web API key), `steamcommunity.com` (public profile avatars) and Steam’s image CDNs.
+Network requests are limited to Steam (`store.steampowered.com` store search / appdetails, `api.steampowered.com` only when you provide a Web API key, `steamcommunity.com` public profile avatars, Steam’s image CDNs) and Epic Games’ image CDN (`cdn1.epicgames.com`) when an Epic cover or hero isn’t cached locally. No game data ever leaves your PC; the Epic data is only read locally and sent to Epic’s own services when you install, uninstall or use Epic features.
 
 ## Project layout
 
 ```
 main.js                 Electron main process: window, IPC, gvcover:// image protocol, launch/install/uninstall, store
 preload.js              Safe contextBridge API (window.eyadvault)
-lib/scanner.js          Detects launchers, accounts and installed games, returns raw scan + local Steam library
+lib/scanner.js          Detects launchers, accounts and installed games, returns raw scan + local Steam/Epic libraries
 lib/steamlocal.js       Steam local library discovery: librarycache art, appinfo names, licensecache + packageinfo parsers
+lib/epiclocal.js        Epic local library discovery: library/catalog caches, playtime, cached art, installations.jsonl
 lib/appinfo.js          Steam appcache/appinfo sharded (and legacy) binary VDF parser
 lib/meta.js             Steam store search for non-Steam art, appdetails enrichment + store text decoding
 lib/vdf.js              Small text VDF parser (loginusers.vdf, libraryfolders.vdf, appmanifest_*.acf)
-public/                 Renderer (vanilla JS, no framework): index.html, css, js, fonts, assets
-build/                  icon.ico / icon.png used for the window and installer
-tools/icon.js           Regenerates build/icon.* from inline SVG (run with Electron)
+public/                 Renderer (vanilla JS, no framework): index.html, css (Tidal Glass theme), js (core, views, modals, app, icons), fonts, assets
+build/                  logo.png (master logo) + generated icon.ico / icon.png used for the window, taskbar and installer
+tools/icon.js           Regenerates build/icon.* and public/assets/{logo,favicon}.png from build/logo.png (run with Electron)
 test/scan-test.js       CLI scanner report (`npm run scan`)
 ```
 
@@ -106,7 +117,7 @@ After any install or uninstall EyadVault rescans automatically (shortly after th
 
 ## Smoke testing (development)
 
-Set `GV_SHOT` to a PNG path and optionally `GV_SMOKE_ACTION` (`main`, `detail`, `settings`, `add`, `list`, `scrolldown`, `empty`, `favorites`, `recent`, `installed`, `uninstalled`, `uninstalled-detail`) before launching Electron. The app loads, applies the action, waits for images, saves a screenshot to `GV_SHOT`, prints `SMOKE_RENDERER_OK` / `SMOKE_RENDERER_ERRORS` and quits. Smoke mode never launches, installs or uninstalls real games.
+Set `GV_SHOT` to a PNG path and optionally `GV_SMOKE_ACTION` (`main`, `grid`, `list`, `focus`, `detail`, `versions`, `versions-switch`, `personal`, `palette`, `palette-empty`, `stats`, `shot`, `settings`, `add`, `scrolldown`, `empty`, `typo`, `favorites`, `recent`, `installed`, `uninstalled`, `uninstalled-detail`, `epic`, `epic-detail`) before launching Electron. The app loads, applies the action, waits for images, saves a screenshot to `GV_SHOT`, prints `SMOKE_RENDERER_OK` / `SMOKE_RENDERER_ERRORS` and quits. Smoke mode never launches, installs, uninstalls or claims real games.
 
 ```powershell
 $env:GV_SHOT="$env:TEMP\eyadvault-main.png"; $env:GV_SMOKE_ACTION="main"; npx electron .

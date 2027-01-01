@@ -1,4 +1,4 @@
-/* EyadVault renderer — shared core helpers, state, toasts and image hydration. */
+/* EyadVault renderer - shared core helpers, state, toasts and image hydration. */
 (function () {
   'use strict';
 
@@ -62,14 +62,19 @@
     filter: 'all',
     search: '',
     sort: 'recent',
-    view: 'grid',
+    view: 'focus',
     modal: null,
     detailId: null,
+    focusKey: '',
     details: {},
     detailLoading: {},
+    noteDrafts: {},
     renaming: false,
     renameValue: '',
     add: null,
+    palette: { query: '', index: 0 },
+    shot: null,
+    stats: null,
   };
 
   /* ------------------------------------------------------------------ */
@@ -121,6 +126,17 @@
   }
   GV.fmtPlaytime = fmtPlaytime;
 
+  function fmtTotalPlaytime(min) {
+    const m = Math.round(Number(min) || 0);
+    if (m <= 0) return '0h';
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    const rest = m % 60;
+    if (h >= 1000) return `${(h / 1000).toFixed(1).replace(/\.0$/, '')}k h`;
+    return rest ? `${h}h ${rest}m` : `${h}h`;
+  }
+  GV.fmtTotalPlaytime = fmtTotalPlaytime;
+
   function timeAgo(ts) {
     const t = Number(ts) || 0;
     if (!t) return '';
@@ -141,6 +157,32 @@
   }
   GV.timeAgo = timeAgo;
 
+  function fmtDateTime(ts) {
+    const t = Number(ts) || 0;
+    if (!t) return '';
+    const d = new Date(t);
+    const now = new Date();
+    const opts = { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    const date = d.toLocaleDateString('en-US', opts);
+    const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return `${date} at ${time}`;
+  }
+  GV.fmtDateTime = fmtDateTime;
+
+  function todayLabel(ts) {
+    const t = Number(ts) || 0;
+    if (!t) return '';
+    const d = new Date(t);
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const opts = { month: 'short', day: 'numeric' };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+    return d.toLocaleDateString('en-US', opts);
+  }
+  GV.todayLabel = todayLabel;
+
   function initials(name) {
     const parts = String(name || '').trim().split(/[\s._-]+/).filter(Boolean);
     if (!parts.length) return '?';
@@ -151,7 +193,7 @@
 
   function firstLetter(title) {
     const m = String(title || '').trim().match(/[A-Za-z0-9]/);
-    return m ? m[0].toUpperCase() : '★';
+    return m ? m[0].toUpperCase() : '#';
   }
   GV.firstLetter = firstLetter;
 
@@ -191,10 +233,115 @@
   }
   GV.lcInfo = lcInfo;
 
-  function allGames() {
+  function installLabel() {
+    return 'Install';
+  }
+  GV.installLabel = installLabel;
+
+  function rawAllGames() {
     return (GV.state && GV.state.library && GV.state.library.games) || [];
   }
+  GV.rawAllGames = rawAllGames;
+
+  function titleKey(title) {
+    return String(title || '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/['\u2018\u2019`]/g, '')
+      .replace(/&/g, ' and ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  }
+  GV.titleKey = titleKey;
+
+  function settingsObj() {
+    return (GV.state && GV.state.settings) || {};
+  }
+
+  function ratingKey(g) {
+    return (g && (g.groupKey || titleKey(g.title))) || '';
+  }
+
+  function gameRating(g) {
+    const ratings = settingsObj().ratings || {};
+    const r = Number(ratings[ratingKey(g)]);
+    return Number.isFinite(r) ? r : 0;
+  }
+  GV.gameRating = gameRating;
+
+  function gameNote(g) {
+    const notes = settingsObj().notes || {};
+    return String(notes[ratingKey(g)] || '');
+  }
+  GV.gameNote = gameNote;
+
+  /**
+   * Combines every copy of the same game (same normalized title across sources)
+   * into one library entry. The chosen version is persisted per group in
+   * settings.preferredVersions; by default an installed copy wins.
+   */
+  function mergedGames() {
+    const raws = rawAllGames();
+    const settings = settingsObj();
+    const prefs = settings.preferredVersions || {};
+    const ratings = settings.ratings || {};
+    const notes = settings.notes || {};
+    const groups = new Map();
+    for (const g of raws) {
+      const k = titleKey(g.title) || `id:${g.id}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(g);
+    }
+    const out = [];
+    for (const [key, all] of groups) {
+      const visible = all.filter((v) => !v.hidden);
+      const pool = visible.length ? visible : all;
+      const variants = pool.slice().sort((a, b) => {
+        if (Boolean(a.installed) !== Boolean(b.installed)) return a.installed ? -1 : 1;
+        return 0;
+      });
+      const chosen = variants.find((v) => v.id === prefs[key])
+        || variants.find((v) => v.installed)
+        || variants[0];
+      const sessions = [...new Set(all.flatMap((v) => (Array.isArray(v.playSessions) ? v.playSessions : [])))]
+        .sort((a, b) => b - a);
+      const launches = all.reduce((sum, v) => sum + (Number(v.launches) || 0), 0);
+      out.push({
+        ...chosen,
+        groupKey: key,
+        variants,
+        versionCount: variants.length,
+        favorite: all.some((v) => v.favorite),
+        hidden: visible.length === 0,
+        playSessions: sessions,
+        launches,
+        rating: Number(ratings[key]) || 0,
+        note: String(notes[key] || ''),
+      });
+    }
+    return out;
+  }
+
+  function allGames() {
+    return mergedGames();
+  }
   GV.allGames = allGames;
+
+  function mergedGameForId(id) {
+    if (!id) return null;
+    const list = allGames();
+    const direct = list.find((g) => g.id === id);
+    if (direct) return direct;
+    return list.find((g) => Array.isArray(g.variants) && g.variants.some((v) => v.id === id)) || null;
+  }
+  GV.mergedGameForId = mergedGameForId;
+
+  function mergedGameForKey(key) {
+    if (!key) return null;
+    return allGames().find((g) => g.groupKey === key) || null;
+  }
+  GV.mergedGameForKey = mergedGameForKey;
 
   function visibleBase() {
     return allGames().filter((g) => !g.hidden);
@@ -226,6 +373,7 @@
       case 'size-desc': arr.sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0) || byName(a, b)); break;
       case 'size-asc': arr.sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0) || byName(a, b)); break;
       case 'playtime-desc': arr.sort((a, b) => (b.playtimeMinutes || 0) - (a.playtimeMinutes || 0) || (b.lastPlayed || 0) - (a.lastPlayed || 0) || byName(a, b)); break;
+      case 'rating-desc': arr.sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.playtimeMinutes || 0) - (a.playtimeMinutes || 0) || byName(a, b)); break;
       case 'recent':
       default:
         arr.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || byName(a, b));
@@ -234,14 +382,48 @@
   }
   GV.sortList = sortList;
 
+  function editDistance(a, b) {
+    const s = String(a || '');
+    const t = String(b || '');
+    if (s === t) return 0;
+    if (!s.length) return t.length;
+    if (!t.length) return s.length;
+    const prev = new Array(t.length + 1);
+    const cur = new Array(t.length + 1);
+    for (let j = 0; j <= t.length; j++) prev[j] = j;
+    for (let i = 1; i <= s.length; i++) {
+      cur[0] = i;
+      for (let j = 1; j <= t.length; j++) {
+        const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      }
+      for (let j = 0; j <= t.length; j++) prev[j] = cur[j];
+    }
+    return prev[t.length];
+  }
+
+  function tokenMatches(token, text) {
+    if (!token) return true;
+    if (text.includes(token)) return true;
+    if (token.length < 4) return false;
+    const words = text.split(/[^a-z0-9]+/i).filter(Boolean);
+    const maxDist = token.length >= 6 ? 2 : 1;
+    for (const word of words) {
+      if (Math.abs(word.length - token.length) > maxDist) continue;
+      if (editDistance(word, token) <= maxDist) return true;
+    }
+    return false;
+  }
+
   function searchList(list, query) {
     const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!tokens.length) return list;
     return list.filter((g) => {
-      const hay = `${g.title} ${g.launcherName || ''} ${g.source || ''}`.toLowerCase();
-      return tokens.every((t) => hay.includes(t));
+      const hay = String(g.title || '').toLowerCase();
+      return tokens.every((t) => tokenMatches(t, hay));
     });
   }
+  GV.searchList = searchList;
 
   function filteredGames() {
     const ui = GV.ui;
@@ -280,9 +462,33 @@
   function currentDetailGame() {
     const id = GV.ui.detailId;
     if (!id) return null;
-    return allGames().find((g) => g.id === id) || null;
+    return mergedGameForId(id);
   }
   GV.currentDetailGame = currentDetailGame;
+
+  /* ------------------------------------------------------------------ */
+  /*  Details loader (shared by Focus workspace and detail modal)        */
+  /* ------------------------------------------------------------------ */
+
+  function ensureDetails(game) {
+    if (!game || (!game.steamAppId && game.launcher !== 'epic')) return;
+    const ui = GV.ui;
+    if (ui.details[game.id] || ui.detailLoading[game.id]) return;
+    ui.detailLoading[game.id] = true;
+    API.getDetails(game.id).then((d) => {
+      ui.details[game.id] = d || { description: '' };
+    }).catch((err) => {
+      ui.details[game.id] = { description: '', error: String((err && err.message) || err) };
+    }).finally(() => {
+      ui.detailLoading[game.id] = false;
+      if (ui.modal === 'detail') {
+        if (GV.updateDetailDynamic) GV.updateDetailDynamic();
+      } else if (!ui.modal && ui.view === 'focus') {
+        scheduleRender();
+      }
+    });
+  }
+  GV.ensureDetails = ensureDetails;
 
   /* ------------------------------------------------------------------ */
   /*  Toasts                                                             */
@@ -326,7 +532,6 @@
       + `<span class="icon-fallback" hidden>${esc(firstLetter(game.title))}</span>`
       + '</div></div>'
       + '<div class="pf-bottom">'
-      + `<div class="pf-kicker"><span class="dot"></span>${esc(lc.name)}</div>`
       + `<div class="pf-title">${esc(game.title)}</div>`
       + '</div></div>';
   }
@@ -343,7 +548,7 @@
       return;
     }
     if (kind === 'cover') {
-      const host = img.closest('.poster-card, .detail-cover, .list-row, .list-thumb');
+      const host = img.closest('.poster-card, .detail-cover, .list-row, .list-thumb, .focus-cover, .shelf-cover, .recent-card, .mini-thumb, .shot-card');
       if (host) {
         host.classList.add('no-cover');
         hydrateImages(host, true);

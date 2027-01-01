@@ -2,43 +2,57 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: gvcover: https://avatars.fastly.steamstatic.com https://avatars.steamstatic.com https://community.cloudflare.steamstatic.com https://steamcommunity.com; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: gvcover: https://*.steamstatic.com https://*.steamcontent.com https://avatars.fastly.steamstatic.com https://avatars.steamstatic.com https://community.cloudflare.steamstatic.com https://steamcommunity.com; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>EyadVault</title>
-  <link rel="icon" href="assets/favicon.svg">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+  <div class="ambient" id="ambient" aria-hidden="true">
+    <div class="ambient-art"><img id="ambient-img" alt="" draggable="false"></div>
+    <div class="ambient-scrim"></div>
+    <div class="ambient-grain"></div>
+  </div>
+
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar" aria-label="Library navigation"></aside>
 
     <div class="main">
       <header class="topbar" id="topbar">
-        <div class="searchbox">
+        <div class="searchbox glass-pill">
           <span class="search-ico" id="search-ico" aria-hidden="true"></span>
-          <input id="search" type="text" placeholder="Search your vault…" autocomplete="off" spellcheck="false" aria-label="Search games">
-          <kbd>/</kbd>
+          <input id="search" type="text" placeholder="Search your vault..." autocomplete="off" spellcheck="false" aria-label="Search games">
+          <kbd class="key-hint">/</kbd>
           <button class="search-clear" id="search-clear" type="button" aria-label="Clear search" hidden></button>
         </div>
+        <button id="btn-palette" class="palette-hint glass-pill" type="button" title="Command palette (Ctrl+K)" aria-label="Open command palette">
+          <span class="palette-ico" id="palette-ico" aria-hidden="true"></span>
+          <span class="pal-label">Commands</span>
+          <kbd class="key-hint">Ctrl K</kbd>
+        </button>
         <div class="topbar-spacer"></div>
         <div class="topbar-actions">
-          <label class="select-wrap" title="Sort games">
+          <label class="select-wrap glass-pill" title="Sort games">
             <select id="sort" aria-label="Sort games">
               <option value="recent">Recently played</option>
-              <option value="name-asc">Name A–Z</option>
-              <option value="name-desc">Name Z–A</option>
+              <option value="name-asc">Name A-Z</option>
+              <option value="name-desc">Name Z-A</option>
+              <option value="rating-desc">Top rated</option>
+              <option value="playtime-desc">Most played</option>
               <option value="size-desc">Largest first</option>
               <option value="size-asc">Smallest first</option>
-              <option value="playtime-desc">Most played</option>
             </select>
             <span class="select-chevron" id="sort-chev" aria-hidden="true"></span>
           </label>
-          <div class="seg" role="group" aria-label="Layout">
-            <button id="view-grid" type="button" title="Poster grid" aria-label="Poster grid"></button>
-            <button id="view-list" type="button" title="List view" aria-label="List view"></button>
+          <div class="seg view-seg glass-pill" role="group" aria-label="Layout">
+            <button id="view-focus" type="button" title="Focus view" aria-label="Focus view"><span class="seg-ico" id="view-focus-ico" aria-hidden="true"></span><span>Focus</span></button>
+            <button id="view-grid" type="button" title="Poster grid" aria-label="Poster grid"><span class="seg-ico" id="view-grid-ico" aria-hidden="true"></span><span>Grid</span></button>
+            <button id="view-list" type="button" title="List view" aria-label="List view"><span class="seg-ico" id="view-list-ico" aria-hidden="true"></span><span>List</span></button>
           </div>
-          <button id="btn-scan" class="icon-btn" type="button" title="Rescan library (F5)" aria-label="Rescan library"></button>
-          <button id="btn-settings" class="icon-btn" type="button" title="Settings &amp; accounts" aria-label="Settings and accounts"></button>
+          <button id="btn-stats" class="icon-btn glass-pill" type="button" title="Library insights" aria-label="Library insights"></button>
+          <button id="btn-scan" class="icon-btn glass-pill" type="button" title="Rescan library (F5)" aria-label="Rescan library"></button>
+          <button id="btn-settings" class="icon-btn glass-pill" type="button" title="Settings &amp; accounts" aria-label="Settings and accounts"></button>
         </div>
       </header>
 
@@ -50,8 +64,9 @@
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 
   <div id="boot" class="boot">
+    <div class="boot-glow"></div>
     <div class="boot-mark" id="boot-mark"></div>
-    <div class="boot-text">Opening your vault…</div>
+    <div class="boot-text">Opening your vault...</div>
   </div>
 
   <script src="js/icons.js"></script>

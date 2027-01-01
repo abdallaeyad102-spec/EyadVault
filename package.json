@@ -1,7 +1,7 @@
 {
   "name": "eyadvault",
   "productName": "EyadVault",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "All your games from Steam, Epic Games, Xbox and more in one library.",
   "main": "main.js",
   "author": "Eyad",

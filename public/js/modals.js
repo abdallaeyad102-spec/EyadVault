@@ -1,13 +1,32 @@
-/* EyadVault renderer — detail, settings and add-game modals. */
+/* EyadVault renderer - detail, settings, add, command palette, insights and screenshot modals. */
 (function () {
   'use strict';
 
   const GV = window.GV;
   const {
-    $, svg, esc, enc, fmtBytes, fmtPlaytime, timeAgo, initials, plural, lcInfo, allGames,
-    fallbackPosterHTML, hydrateImages, bindAvatars, imgSrc, delay,
+    $, $$, svg, esc, enc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, initials, plural,
+    lcInfo, installLabel, allGames, visibleBase, hydrateImages, bindAvatars, delay, titleKey, gameNote,
+    searchList, sortList, filteredGames,
   } = GV;
   const API = window.eyadvault;
+
+  function gameKeyOf(g) {
+    return (g && (g.groupKey || titleKey(g.title))) || '';
+  }
+
+  function noteValueFor(g) {
+    const key = gameKeyOf(g);
+    const drafts = GV.ui.noteDrafts;
+    if (Object.prototype.hasOwnProperty.call(drafts, key)) return drafts[key];
+    return gameNote(g);
+  }
+
+  function artFallback(g, lc, withTitle) {
+    if (GV.artFallbackHTML) return GV.artFallbackHTML(g, lc, withTitle);
+    const color = (lc || lcInfo(g.launcher)).color;
+    return `<span class="pf" style="--lc:${esc(color)}"><span class="pf-letter">${esc(GV.firstLetter(g.title))}</span>`
+      + (withTitle ? `<span class="pf-bottom"><span class="pf-title">${esc(g.title)}</span></span>` : '') + '</span>';
+  }
 
   /* ================================================================== */
   /*  Modal shell                                                        */
@@ -24,13 +43,16 @@
     if (ui.modal === 'detail') renderDetailModal();
     else if (ui.modal === 'settings') renderSettingsModal();
     else if (ui.modal === 'add') renderAddModal();
+    else if (ui.modal === 'palette') renderPaletteModal();
+    else if (ui.modal === 'stats') renderStatsModal();
+    else if (ui.modal === 'shot') renderShotModal();
     else root.innerHTML = '';
 
     if (root.firstElementChild) {
       hydrateImages(root);
       bindAvatars(root);
-      const modal = $('.modal', root);
-      if (modal) {
+      const modal = $('.modal', root) || $('.shot-viewer', root);
+      if (modal && ui.modal !== 'palette') {
         try { modal.focus({ preventScroll: true }); } catch { /* ignore */ }
       }
       const renameInput = $('#rename-input', root);
@@ -38,60 +60,58 @@
         renameInput.focus();
         renameInput.select();
       }
+      if (ui.modal === 'palette') {
+        const inp = $('#palette-input', root);
+        if (inp) {
+          inp.focus();
+          const end = inp.value.length;
+          try { inp.setSelectionRange(end, end); } catch { /* ignore */ }
+        }
+      }
     }
   }
 
   function closeModal() {
     const ui = GV.ui;
+    if (ui.modal === 'shot' && ui.shot && ui.shot.returnTo === 'detail') {
+      const returnId = ui.shot.returnId;
+      ui.shot = null;
+      ui.modal = 'detail';
+      ui.detailId = returnId;
+      renderModal();
+      return;
+    }
+    const hadModal = Boolean(ui.modal);
     ui.modal = null;
     ui.detailId = null;
     ui.renaming = false;
     ui.renameValue = '';
     ui.add = null;
+    ui.shot = null;
+    ui.palette = { query: '', index: 0 };
     const root = $('#modal-root');
     if (root) root.innerHTML = '';
+    if (hadModal && GV.renderContent) GV.renderContent();
   }
 
   function openDetail(id) {
-    const game = allGames().find((g) => g.id === id);
+    const game = GV.mergedGameForId(id);
     if (!game) {
       GV.toast('err', 'That game is no longer in your library.');
       return;
     }
     const ui = GV.ui;
     ui.modal = 'detail';
-    ui.detailId = id;
+    ui.detailId = game.id;
+    ui.focusKey = game.groupKey;
     ui.renaming = false;
     ui.renameValue = '';
     renderModal();
-    fetchDetails(game);
-    // Wait a tick for the modal to animate in, then focus it.
-    requestAnimationFrame(() => { const m = $('.modal'); if (m) { try { m.focus({ preventScroll: true }); } catch { /* ignore */ } } });
-  }
-
-  function fetchDetails(game) {
-    const ui = GV.ui;
-    if (!game || !game.steamAppId) return;
-    if (ui.details[game.id] || ui.detailLoading[game.id]) return;
-    ui.detailLoading[game.id] = true;
-    API.getDetails(game.id).then((d) => {
-      ui.details[game.id] = d || { description: '' };
-    }).catch((err) => {
-      ui.details[game.id] = { description: '', error: String((err && err.message) || err) };
-    }).finally(() => {
-      ui.detailLoading[game.id] = false;
-      if (ui.modal === 'detail' && ui.detailId === game.id) updateDetailDynamic();
-      else if (ui.modal === 'detail' && ui.detailId !== game.id) {
-        // A second detail modal was opened while this one was loading; refresh if needed.
-        scheduleDetailRefresh(game.id);
-      }
+    GV.ensureDetails(game);
+    requestAnimationFrame(() => {
+      const m = $('.modal');
+      if (m) { try { m.focus({ preventScroll: true }); } catch { /* ignore */ } }
     });
-  }
-
-  function scheduleDetailRefresh() {
-    // When the user quickly switches between games, make sure their details load too.
-    const g = GV.currentDetailGame();
-    if (g && GV.ui.modal === 'detail') fetchDetails(g);
   }
 
   function openSettings() {
@@ -106,15 +126,27 @@
     renderModal();
   }
 
+  function openStats() {
+    GV.ui.modal = 'stats';
+    GV.ui.detailId = null;
+    renderModal();
+  }
+
+  function openPalette(query) {
+    GV.ui.modal = 'palette';
+    GV.ui.detailId = null;
+    GV.ui.palette = { query: String(query || ''), index: 0 };
+    renderModal();
+  }
+
   /* ================================================================== */
   /*  Detail modal                                                       */
   /* ================================================================== */
 
   function defaultDescription(g, d) {
-    if (d && d.error) return 'We couldn’t load the store description for this game right now, but you can still launch it from here.';
-    if (g.custom) return 'A custom game you added to EyadVault. It launches directly — no launcher needed.';
-    if (g.launcher === 'steam' || g.steamAppId) return 'No description is available for this game yet. Use “Store page” to open it on Steam.';
-    return `${g.title} is part of your ${lcInfo(g.launcher).name} library. EyadVault launches it through ${lcInfo(g.launcher).name}, so you can skip digging through the launcher.`;
+    if (d && d.error) return 'We could not load the store description for this game right now, but you can still launch it from here.';
+    if (g.custom) return 'A custom game you added to EyadVault. It launches directly from here.';
+    return 'No description is available for this game yet. You can still launch it from here.';
   }
 
   function detailFactsHTML(d) {
@@ -123,17 +155,35 @@
     if (Array.isArray(d.developers) && d.developers.length) parts.push(esc(d.developers.slice(0, 2).join(', ')));
     if (d.releaseDate) parts.push(esc(d.releaseDate));
     if (Array.isArray(d.genres) && d.genres.length) parts.push(esc(d.genres.slice(0, 3).join(', ')));
-    return parts.join('<span class="sep">•</span>');
+    return parts.join('<span class="sep">·</span>');
   }
 
   function detailDescHTML(g) {
     const ui = GV.ui;
-    if (ui.detailLoading[g.id]) {
-      return '<div class="desc-skeleton"><div class="skel skel-line" style="width:96%"></div><div class="skel skel-line"></div><div class="skel skel-line"></div></div>';
+    if (ui.detailLoading[g.id] && !ui.details[g.id]) {
+      return '<div class="desc-skeleton"><div class="skel skel-line" style="width:96%"></div><div class="skel skel-line"></div><div class="skel skel-line" style="width:74%"></div></div>';
     }
     const d = ui.details[g.id];
     const text = d && d.description ? d.description : defaultDescription(g, d);
-    return esc(text);
+    return String(text).split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+  }
+
+  function detailShotsInnerHTML(g) {
+    const ui = GV.ui;
+    const d = ui.details[g.id];
+    if (ui.detailLoading[g.id] && !d) {
+      return `<div class="shots-row">${Array.from({ length: 3 }, () => '<div class="shot-skel skel"></div>').join('')}</div>`;
+    }
+    const shots = d && Array.isArray(d.screenshots) ? d.screenshots : [];
+    if (!shots.length) return '<div class="shots-empty compact">No screenshots available for this game yet.</div>';
+    const visibleCount = shots.length > 6 ? 5 : shots.length;
+    const cards = shots.slice(0, visibleCount).map((url, idx) => `<button class="shot-card" type="button" data-action="open-shot" data-id="${esc(g.id)}" data-index="${idx}" aria-label="View screenshot ${idx + 1}">`
+      + `<img src="${esc(url)}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer"></button>`).join('');
+    const more = shots.length > 6
+      ? `<button class="shot-card shot-more" type="button" data-action="open-shot" data-id="${esc(g.id)}" data-index="5" aria-label="View all screenshots">`
+        + `<img src="${esc(shots[5])}" alt="" loading="lazy" draggable="false" referrerpolicy="no-referrer"><span>+${shots.length - 5}</span></button>`
+      : '';
+    return `<div class="shots-row detail-shots-row">${cards}${more}</div>`;
   }
 
   function updateDetailDynamic() {
@@ -144,8 +194,31 @@
     const d = ui.details[g.id];
     const descEl = $('#detail-desc');
     const factsEl = $('#detail-facts');
+    const shotsEl = $('#detail-shots');
     if (descEl) descEl.innerHTML = detailDescHTML(g);
     if (factsEl) factsEl.innerHTML = detailFactsHTML(d);
+    if (shotsEl) shotsEl.innerHTML = detailShotsInnerHTML(g);
+  }
+
+  function versionPickerHTML(g) {
+    const variants = Array.isArray(g.variants) ? g.variants : [];
+    if (variants.length < 2) return '';
+    const opts = variants.map((v) => {
+      const vlc = lcInfo(v.launcher);
+      const active = v.id === g.id;
+      const bits = [v.installed ? 'Installed' : 'Not installed'];
+      if (v.playtimeMinutes) bits.push(`${fmtPlaytime(v.playtimeMinutes)} played`);
+      else if (v.sizeBytes) bits.push(fmtBytes(v.sizeBytes));
+      return `<button class="version-opt${active ? ' active' : ''}" type="button" data-action="set-version" data-id="${esc(v.id)}" aria-pressed="${active ? 'true' : 'false'}">`
+        + `<span class="version-dot" style="--lc:${vlc.color}"></span>`
+        + `<span class="version-meta"><span class="version-name">${esc(vlc.name)}</span><span class="version-sub">${esc(bits.join(' · '))}</span></span>`
+        + `<span class="version-check">${svg('check')}</span></button>`;
+    }).join('');
+    return '<div class="version-picker" role="group" aria-label="Game version">'
+      + `<div class="version-label"><h3>${variants.length} versions</h3><span>Choose which copy EyadVault plays, installs and tracks.</span></div>`
+      + `<div class="version-opts">${opts}</div>`
+      + '<div class="version-hint">You can switch any time - your choice is remembered for this game.</div>'
+      + '</div>';
   }
 
   function renderDetailModal() {
@@ -153,32 +226,37 @@
     const g = GV.currentDetailGame();
     const root = $('#modal-root');
     if (!g) { closeModal(); return; }
+    const oldModal = root.querySelector('.detail-modal');
+    const prevScroll = oldModal && oldModal.dataset.detailId === g.id && oldModal.querySelector('.modal-scroll')
+      ? oldModal.querySelector('.modal-scroll').scrollTop
+      : 0;
     const lc = lcInfo(g.launcher);
     const d = ui.details[g.id];
     const facts = detailFactsHTML(d);
-    const cover = fallbackPosterHTML(g, lc);
     const path = g.installDir || g.exe || g.customPath || '';
+    const key = gameKeyOf(g);
+    const noteVal = noteValueFor(g);
 
-    const badges = [
-      `<span class="pill" style="--lc:${lc.color}"><span class="dot"></span>${esc(g.source && g.source !== lc.name ? `${lc.name} · ${g.source}` : lc.name)}</span>`,
-    ];
-    if (g.installed) badges.push('<span class="pill good">Installed</span>');
-    else badges.push(`<span class="pill warn">${g.custom ? 'File missing' : 'Not installed'}</span>`);
-    if (g.favorite) badges.push('<span class="pill hot">Favorite</span>');
+    const badges = [];
+    if (Array.isArray(g.variants) && g.variants.length > 1) {
+      badges.push(`<span class="pill versions">${svg('layers')}${g.variants.length} versions</span>`);
+    }
+    if (g.installed) badges.push(`<span class="pill good"><span class="dot"></span>Installed</span>`);
+    else badges.push(`<span class="pill warn"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`);
+    if (g.favorite) badges.push(`<span class="pill hot">${svg('heartFill')}Favorite</span>`);
 
     const playIcon = g.installed ? 'play' : (g.canInstall ? 'download' : 'play');
-    const playLabel = g.installed ? 'Play now' : (g.canInstall ? 'Install on Steam' : 'Play now');
+    const playLabel = g.installed ? 'Play now' : (g.canInstall ? installLabel(g) : 'Play now');
 
     const actions = [
-      `<button class="btn btn-primary" type="button" data-action="play" data-id="${esc(g.id)}">${svg(playIcon, playIcon === 'play' ? 'ico-play' : '')}${playLabel}</button>`,
+      `<button class="btn btn-play" type="button" data-action="play" data-id="${esc(g.id)}">${svg(playIcon, playIcon === 'play' ? 'ico-play' : '')}${esc(playLabel)}</button>`,
       `<button class="btn btn-glass${g.favorite ? ' on' : ''}" type="button" data-action="fav" data-id="${esc(g.id)}" aria-pressed="${g.favorite ? 'true' : 'false'}">${svg(g.favorite ? 'heartFill' : 'heart')}${g.favorite ? 'Favorited' : 'Favorite'}</button>`,
     ];
     if (g.installed || g.custom) {
       actions.push(`<button class="btn btn-ghost" type="button" data-action="open-folder" data-id="${esc(g.id)}">${svg('folder')}Open folder</button>`);
     }
     if (g.installed && !g.custom && !(g.launch && g.launch.type === 'appsfolder')) {
-      const unTitle = g.launcher === 'steam' ? 'Uninstall through Steam' : 'Uninstall this game';
-      actions.push(`<button class="btn btn-ghost btn-uninstall" type="button" data-action="uninstall" data-id="${esc(g.id)}" title="${unTitle}">${svg('trash')}Uninstall</button>`);
+      actions.push(`<button class="btn btn-ghost btn-uninstall" type="button" data-action="uninstall" data-id="${esc(g.id)}" title="Uninstall this game">${svg('trash')}Uninstall</button>`);
     }
     if (g.steamAppId) {
       actions.push(`<button class="btn btn-ghost" type="button" data-action="open-link" data-url="https://store.steampowered.com/app/${enc(g.steamAppId)}/">${svg('external')}Store page</button>`);
@@ -195,40 +273,55 @@
     if (ui.renaming) {
       const val = ui.renameValue || g.title;
       titleHTML = `<div class="rename-row"><input class="input" id="rename-input" type="text" maxlength="80" value="${esc(val)}" autocomplete="off" spellcheck="false" aria-label="Game name">`
-        + `<button class="btn btn-primary btn-sm" type="button" data-action="rename-save" data-id="${esc(g.id)}">${svg('check')}Save</button>`
+        + `<button class="btn btn-play btn-sm" type="button" data-action="rename-save" data-id="${esc(g.id)}">${svg('check')}Save</button>`
         + `<button class="btn btn-ghost btn-sm" type="button" data-action="rename-cancel">Cancel</button></div>`;
     } else {
       titleHTML = `<h2 class="detail-title">${esc(g.title)}</h2>`;
     }
 
     const stats = [
-      ['Playtime', g.playtimeMinutes ? fmtPlaytime(g.playtimeMinutes) : '—'],
+      ['Playtime', g.playtimeMinutes ? fmtPlaytime(g.playtimeMinutes) : '-'],
       ['Last played', g.lastPlayed ? timeAgo(g.lastPlayed) : 'Never'],
-      ['Size on disk', fmtBytes(g.sizeBytes) || '—'],
-      ['Source', g.source || lc.name],
+      ['Size on disk', fmtBytes(g.sizeBytes) || '-'],
+      ['Launches', String(g.launches || 0)],
+      ['Your rating', g.rating ? `${g.rating} / 5` : '-'],
+      ['Status', g.installed ? 'Installed' : 'Not installed'],
     ].map(([k, v]) => `<div class="stat"><div class="stat-k">${esc(k)}</div><div class="stat-v" title="${esc(v)}">${esc(v)}</div></div>`).join('');
 
-    root.innerHTML = '<div class="overlay" data-action="backdrop">'
-      + '<div class="modal detail-modal" role="dialog" aria-modal="true" aria-label="' + esc(g.title) + '" tabindex="-1">'
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal detail-modal glass-modal" role="dialog" aria-modal="true" aria-label="' + esc(g.title) + '" data-detail-id="' + esc(g.id) + '" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
       + '<div class="modal-scroll">'
-      + `<div class="detail-hero" style="--lc:${lc.color}">`
+      + `<div class="detail-hero" style="--lc:${esc(lc.color)}">`
       + `<img class="detail-hero-art" data-img="hero" data-id="${esc(g.id)}" alt="" draggable="false">`
-      + `<img class="detail-hero-icon" data-img="icon" data-id="${esc(g.id)}" data-lazy="1" alt="">`
-      + '<div class="detail-hero-shade"></div></div>'
+      + '<div class="detail-hero-shade"></div>'
+      + `<div class="detail-hero-fallback">${artFallback(g, lc, false)}</div>`
+      + '</div>'
       + '<div class="detail-body">'
       + '<div class="detail-top">'
-      + `<div class="detail-cover" style="--lc:${lc.color}"><img class="poster-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">${cover}</div>`
+      + `<div class="detail-cover" style="--lc:${esc(lc.color)}"><img class="cover-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">${artFallback(g, lc, true)}</div>`
       + '<div class="detail-info">'
       + `<div class="detail-badges">${badges.join('')}</div>`
       + titleHTML
       + `<div class="detail-meta" id="detail-facts">${facts}</div>`
-      + `<p class="detail-desc" id="detail-desc">${detailDescHTML(g)}</p>`
+      + `<div class="detail-desc" id="detail-desc">${detailDescHTML(g)}</div>`
       + `<div class="detail-actions">${actions.join('')}</div>`
       + '</div></div>'
+      + versionPickerHTML(g)
       + `<div class="detail-stats">${stats}</div>`
+      + '<div class="detail-personal">'
+      + `<section class="glass-card detail-rating-box"><div class="card-head"><span class="card-label">Your rating</span><span class="card-value">${g.rating ? `${g.rating} / 5` : 'Not rated'}</span></div>${GV.ratingStarsHTML(g, true)}</section>`
+      + `<section class="glass-card detail-note-box"><div class="card-head"><span class="card-label">Journal</span><span class="card-hint">Stored privately on this PC</span></div>`
+      + `<textarea class="note-input" id="detail-note" data-note-key="${esc(key)}" rows="2" maxlength="4000" placeholder="A note, a goal, or something to remember...">${esc(noteVal)}</textarea>`
+      + `<div class="note-foot"><span class="note-status">${noteVal ? 'Saved note' : 'No note yet'}</span><button class="btn btn-glass btn-sm" type="button" data-action="save-note" data-key="${esc(key)}">${svg('note')}Save note</button></div></section>`
+      + '</div>'
+      + `<section class="detail-shots"><div class="card-head"><span class="card-label">Screenshots</span></div><div id="detail-shots">${detailShotsInnerHTML(g)}</div></section>`
       + (path ? `<div class="detail-path">${svg('folder')}<span>${esc(path)}</span></div>` : '')
       + '</div></div></div></div>';
+    if (prevScroll) {
+      const scroller = root.querySelector('.detail-modal .modal-scroll');
+      if (scroller) scroller.scrollTop = prevScroll;
+    }
   }
 
   /* ================================================================== */
@@ -239,7 +332,7 @@
     const lib = GV.state && GV.state.library;
     const accounts = (lib && lib.accounts && lib.accounts.steam && lib.accounts.steam.accounts) || [];
     if (!accounts.length) {
-      return '<div class="nav-empty" style="padding:10px 6px">No Steam accounts found on this PC yet. Sign in to Steam once, then hit rescan.</div>';
+      return '<div class="nav-empty" style="padding:14px 10px">No Steam accounts found on this PC yet. Sign in to Steam once, then hit rescan.</div>';
     }
     const rows = accounts.map((a) => {
       const active = a.active ? ' active' : '';
@@ -258,20 +351,20 @@
     const hasKey = Boolean(GV.state && GV.state.settings && GV.state.settings.steam && GV.state.settings.steam.hasApiKey);
     let status;
     if (sync.syncing) {
-      status = `<div class="status-line"><span class="spinner sm"></span><span>Syncing your Steam library…</span></div>`;
+      status = `<div class="status-line"><span class="spinner sm"></span><span>Syncing your library...</span></div>`;
     } else if (sync.lastSyncError) {
       status = `<div class="status-line err">${svg('alert')}<span>${esc(sync.lastSyncError)}</span></div>`;
     } else if (sync.lastSyncAt) {
-      status = `<div class="status-line ok">${svg('check')}<span>Last synced ${esc(timeAgo(sync.lastSyncAt))} · ${sync.ownedCount || 0} owned games${sync.ownedCount ? ' in your Steam library' : ''}</span></div>`;
+      status = `<div class="status-line ok">${svg('check')}<span>Last synced ${esc(timeAgo(sync.lastSyncAt))} · ${sync.ownedCount || 0} owned games${sync.ownedCount ? ' in your library' : ''}</span></div>`;
     } else if (hasKey) {
-      status = `<div class="status-line warn">${svg('info')}<span>Key saved securely. Hit “Sync now” to fetch the games you own.</span></div>`;
+      status = `<div class="status-line warn">${svg('info')}<span>Key saved securely. Hit "Sync now" to fetch the games you own.</span></div>`;
     } else if (sync.localUninstalledCount) {
-      status = `<div class="status-line ok">${svg('check')}<span>No API key needed — showing ${sync.localUninstalledCount} Steam ${plural(sync.localUninstalledCount, 'game')} from this PC’s library that aren’t installed.</span></div>`;
+      status = `<div class="status-line ok">${svg('check')}<span>No API key needed - showing ${sync.localUninstalledCount} ${plural(sync.localUninstalledCount, 'game')} from this PC's library that are not installed.</span></div>`;
     } else {
-      status = `<div class="status-line">${svg('info')}<span>No API key yet — installed Steam games are already detected automatically. Open Steam once so it caches your library, then rescan.</span></div>`;
+      status = `<div class="status-line">${svg('info')}<span>No API key yet - installed Steam games are already detected automatically. Open Steam once so it caches your library, then rescan.</span></div>`;
     }
     const buttons = [
-      `<button class="btn btn-primary btn-sm" type="button" data-action="sync-steam" ${(!hasKey || sync.syncing || !sync.steamId) ? 'disabled' : ''}>${svg('refresh')}${sync.syncing ? 'Syncing…' : 'Sync now'}</button>`,
+      `<button class="btn btn-play btn-sm" type="button" data-action="sync-steam" ${(!hasKey || sync.syncing || !sync.steamId) ? 'disabled' : ''}>${svg('refresh')}${sync.syncing ? 'Syncing...' : 'Sync now'}</button>`,
     ];
     if (hasKey) buttons.push(`<button class="btn btn-danger btn-sm" type="button" data-action="clear-key" ${sync.syncing ? 'disabled' : ''}>${svg('trash')}Remove key</button>`);
     return status + `<div class="key-actions">${buttons.join('')}</div>`;
@@ -280,63 +373,45 @@
   function prefsHtml() {
     const s = (GV.state && GV.state.settings) || {};
     const items = [
-      { key: 'showUninstalled', title: 'Show games I own but haven’t installed', sub: 'Lists Steam library games that aren’t installed, including games found in this PC’s Steam cache. A Steam API key gives exact account ownership.', value: !(s.steam && s.steam.showUninstalled === false) },
-      { key: 'scanOnStartup', title: 'Rescan launchers on startup', sub: 'Look for newly installed or removed games each time EyadVault opens.', value: s.scanOnStartup !== false },
+      { key: 'showUninstalled', title: 'Show games I own but have not installed', sub: 'Lists owned games that are not installed, including games found in this PC\'s library caches.', value: !(s.steam && s.steam.showUninstalled === false) },
+      { key: 'scanOnStartup', title: 'Rescan on startup', sub: 'Look for newly installed or removed games each time EyadVault opens.', value: s.scanOnStartup !== false },
       { key: 'startWithWindows', title: 'Start with Windows', sub: 'Open EyadVault automatically when you sign in to your PC.', value: Boolean(s.startWithWindows) },
     ];
     return items.map((it) => `<div class="toggle-row"><div><div class="tr-title">${esc(it.title)}</div><div class="tr-sub">${esc(it.sub)}</div></div>`
       + `<button class="switch${it.value ? ' on' : ''}" type="button" role="switch" aria-checked="${it.value ? 'true' : 'false'}" aria-label="${esc(it.title)}" data-action="toggle-setting" data-key="${it.key}"></button></div>`).join('');
   }
 
-  function launchersHtml() {
-    const lib = GV.state && GV.state.library;
-    const list = ((lib && lib.launchers) || []).filter((l) => l.id !== 'custom');
-    if (!list.length) return '<div class="card"><div class="nav-empty" style="padding:2px 0">No launchers detected yet. Hit rescan to check again.</div></div>';
-    const rows = list.map((l) => {
-      let path = l.path || '';
-      if (l.id === 'other' && l.detected) path = 'Standalone games found in your folders';
-      if (l.detected && l.error) path = 'Scan error — see logs';
-      const count = l.detected ? (l.count > 0 ? `${l.count} ${plural(l.count, 'game')}` : 'No games yet') : 'Not detected';
-      return `<div class="launcher-row${l.detected ? '' : ' off'}" style="--lc:${l.color}">`
-        + '<div class="launcher-tile"><i></i></div>'
-        + `<div class="launcher-meta"><div class="launcher-name">${esc(l.name)}</div><div class="launcher-path" title="${esc(path)}">${esc(path || 'Not found on this PC')}</div></div>`
-        + `<span class="launcher-count">${esc(count)}</span></div>`;
-    }).join('');
-    return `<div class="launcher-grid">${rows}</div>`;
-  }
-
   function hiddenHtml() {
     const hidden = allGames().filter((g) => g.hidden);
     if (!hidden.length) return '';
     const rows = hidden.map((g) => {
-      const lc = lcInfo(g.launcher);
-      return `<div class="hidden-row"><span class="launcher-dot" style="--lc:${lc.color};margin:0 2px"></span>`
-        + `<span class="hidden-name">${esc(g.title)} <span style="color:var(--text-3);font-weight:400">· ${esc(lc.name)}</span></span>`
+      const extra = g.versionCount > 1 ? ` <span style="color:var(--text-3);font-weight:400">· ${g.versionCount} versions</span>` : '';
+      return `<div class="hidden-row">`
+        + `<span class="hidden-name">${esc(g.title)}${extra}</span>`
         + `<button class="btn btn-ghost btn-sm" type="button" data-action="unhide-game" data-id="${esc(g.id)}">${svg('refreshSmall')}Restore</button></div>`;
     }).join('');
-    return '<div class="set-section"><div class="sec-label"><span>Hidden games</span></div><div class="card">'
-      + rows + '<div class="acct-note" style="margin-top:6px">Hidden games stay on your PC — restore them here any time.</div></div></div>';
+    return '<div class="set-section"><div class="sec-label"><span>Hidden games</span><span>' + hidden.length + '</span></div><div class="card">'
+      + rows + '<div class="acct-note" style="margin-top:6px">Hidden games stay on your PC - restore them here any time.</div></div></div>';
   }
 
   function renderSettingsModal() {
     const root = $('#modal-root');
-    root.innerHTML = '<div class="overlay" data-action="backdrop">'
-      + '<div class="modal settings-modal" role="dialog" aria-modal="true" aria-label="Settings and accounts" tabindex="-1">'
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal settings-modal glass-modal" role="dialog" aria-modal="true" aria-label="Settings and accounts" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="modal-head"><h2>Settings &amp; accounts</h2><p>Manage accounts, sync your Steam library and choose how EyadVault scans your PC.</p></div>'
+      + '<div class="modal-head"><span class="modal-kicker">Preferences</span><h2>Settings &amp; accounts</h2><p>Manage accounts, sync your library and choose how EyadVault scans your PC.</p></div>'
       + '<div class="modal-scroll"><div class="settings-body">'
-      + '<section class="set-section"><div class="sec-label"><span>Steam accounts</span><span>Detected on this PC</span></div><div class="card flush" id="set-accounts"></div></section>'
-      + '<section class="set-section"><div class="sec-label"><span>Steam owned library</span><span>Optional · Web API key</span></div><div class="card">'
+      + '<section class="set-section"><div class="sec-label"><span>Connected accounts</span><span>Detected on this PC</span></div><div class="card" id="set-accounts"></div></section>'
+      + '<section class="set-section"><div class="sec-label"><span>Owned games</span><span>Optional · Web API key</span></div><div class="card">'
       + '<label class="field-label" for="api-key-input">Steam Web API key</label>'
       + '<div class="key-row"><input class="input" id="api-key-input" type="password" placeholder="Paste your Steam Web API key" autocomplete="off" spellcheck="false">'
-      + `<button class="btn btn-primary btn-sm" type="button" data-action="save-key">${svg('key')}Save key</button></div>`
+      + `<button class="btn btn-play btn-sm" type="button" data-action="save-key">${svg('key')}Save key</button></div>`
       + '<div id="set-sync-area"></div>'
-      + '<p class="hint">Without a key, EyadVault lists the Steam games found in this PC’s library cache — installed or not. With a free <button class="link-btn" type="button" data-action="open-link" data-url="https://steamcommunity.com/dev/apikey">Steam Web API key</button> it can fetch every game the selected account owns, plus playtime; your Steam profile’s game details must be public. The key is encrypted and stored only on this PC.</p>'
+      + '<p class="hint">Without a key, EyadVault lists the Steam games found in this PC\'s library cache - installed or not. With a free <button class="link-btn" type="button" data-action="open-link" data-url="https://steamcommunity.com/dev/apikey">Steam Web API key</button> it can fetch every game the selected account owns, plus playtime; your Steam profile\'s game details must be public. The key is encrypted and stored only on this PC.</p>'
       + '</div></section>'
       + '<section class="set-section"><div class="sec-label"><span>Library preferences</span></div><div class="card" id="set-prefs"></div></section>'
-      + '<section class="set-section"><div class="sec-label"><span>Launchers on this PC</span><button class="link-btn" type="button" data-action="rescan">Rescan</button></div><div id="set-launchers"></div></section>'
       + '<div id="set-hidden-wrap" hidden></div>'
-      + `<div class="about-foot"><b>EyadVault</b> v${esc((GV.state && GV.state.version) || '1.0')} · Your games, one vault.<br>Games install, uninstall and launch through their own launchers. EyadVault never modifies your game files.</div>`
+      + `<div class="about-foot"><b>EyadVault</b> v${esc((GV.state && GV.state.version) || '1.0')} · Your games, one vault.<br>Games install, uninstall and launch the way they normally would. EyadVault never modifies your game files.</div>`
       + '</div></div></div></div>';
     updateSettingsModal();
   }
@@ -350,8 +425,6 @@
     if (syncArea) syncArea.innerHTML = syncAreaHtml();
     const prefs = $('#set-prefs');
     if (prefs) prefs.innerHTML = prefsHtml();
-    const lch = $('#set-launchers');
-    if (lch) lch.innerHTML = launchersHtml();
     const hiddenWrap = $('#set-hidden-wrap');
     if (hiddenWrap) {
       const html = hiddenHtml();
@@ -361,11 +434,7 @@
     const input = $('#api-key-input');
     if (input) {
       const hasKey = Boolean(GV.state.settings && GV.state.settings.steam && GV.state.settings.steam.hasApiKey);
-      input.placeholder = hasKey ? 'A key is saved — paste a new one to replace it' : 'Paste your Steam Web API key';
-    }
-    if (lib && lib.accounts && lib.accounts.steam) {
-      const note = $('#set-accounts .acct-note');
-      if (note && !note.dataset.bound && lib.scanError) { /* reserved */ }
+      input.placeholder = hasKey ? 'A key is saved - paste a new one to replace it' : 'Paste your Steam Web API key';
     }
   }
 
@@ -410,20 +479,282 @@
         + '<div class="dropzone-sub">or click to browse for an .exe or shortcut</div>';
     }
 
-    root.innerHTML = '<div class="overlay" data-action="backdrop">'
-      + '<div class="modal add-modal" role="dialog" aria-modal="true" aria-label="Add a game" tabindex="-1">'
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal add-modal glass-modal" role="dialog" aria-modal="true" aria-label="Add a game" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="add-head"><h2>Add a game</h2><p>Point EyadVault at any .exe or shortcut. It will sit in your vault next to everything else.</p></div>'
+      + '<div class="modal-head add-head"><span class="modal-kicker">Your library</span><h2>Add a game</h2><p>Point EyadVault at any .exe or shortcut. It will sit in your vault next to everything else.</p></div>'
       + '<div class="add-body">'
       + `<div class="dropzone${a.path ? ' has-file' : ''}" id="dropzone" role="button" tabindex="0" data-action="pick-exe" aria-label="Choose a game file">${dropInner}</div>`
       + `<div class="form-row"><label class="field-label" for="add-title">Game name</label><input class="input" id="add-title" type="text" maxlength="80" placeholder="e.g. Halo: Campaign Evolved" value="${esc(a.title)}" autocomplete="off" spellcheck="false"></div>`
-      + `<div class="form-row"><label class="field-label" for="add-args">Launch arguments <span style="color:var(--text-3);font-weight:500">(optional)</span></label><input class="input" id="add-args" type="text" maxlength="300" placeholder="e.g. -windowed -dx11" value="${esc(a.args)}" autocomplete="off" spellcheck="false"></div>`
+      + `<div class="form-row"><label class="field-label" for="add-args">Launch arguments <span class="label-opt">(optional)</span></label><input class="input" id="add-args" type="text" maxlength="300" placeholder="e.g. -windowed -dx11" value="${esc(a.args)}" autocomplete="off" spellcheck="false"></div>`
       + `<div class="form-error" id="add-error"${a.error ? '' : ' hidden'}>${svg('alert')}<span>${esc(a.error || '')}</span></div>`
       + '<div class="modal-foot">'
       + '<button class="btn btn-ghost" type="button" data-action="close-modal">Cancel</button>'
-      + `<button class="btn btn-primary" type="button" data-action="add-submit" id="add-submit"${a.path && (a.title || '').trim() ? '' : ' disabled'}>${svg('plus')}Add to vault</button>`
+      + `<button class="btn btn-play" type="button" data-action="add-submit" id="add-submit"${a.path && (a.title || '').trim() ? '' : ' disabled'}>${svg('plus')}Add to vault</button>`
       + '</div></div></div></div>';
     bindAddInputs();
+  }
+
+  /* ================================================================== */
+  /*  Command palette                                                    */
+  /* ================================================================== */
+
+  function paletteActions() {
+    const ui = GV.ui;
+    const actions = [
+      { run: 'view-focus', label: 'Go to Focus view', sub: 'Selected game workspace and shelves', icon: 'focus' },
+      { run: 'view-grid', label: 'Go to Grid view', sub: 'Cover grid grouped by status', icon: 'grid' },
+      { run: 'view-list', label: 'Go to List view', sub: 'Compact table of your library', icon: 'list' },
+      { run: 'filter:all', label: 'Show all games', sub: 'Clear the library filter', icon: 'library' },
+      { run: 'filter:installed', label: 'Show installed games', sub: 'Only games ready to play', icon: 'drive' },
+      { run: 'filter:favorites', label: 'Show favorites', sub: 'Games you pinned', icon: 'heart' },
+      { run: 'filter:uninstalled', label: 'Show not installed', sub: 'Owned games waiting to install', icon: 'archive' },
+      { run: 'stats', label: 'Open library insights', sub: 'Playtime, disk usage and activity', icon: 'chart' },
+      { run: 'scan', label: 'Rescan library', sub: 'Look for newly installed or removed games', icon: 'refresh' },
+      { run: 'add', label: 'Add a game', sub: 'Pick an .exe or shortcut', icon: 'plus' },
+      { run: 'settings', label: 'Open settings & accounts', sub: 'Sync, preferences and hidden games', icon: 'settings' },
+    ];
+    if (ui.search) actions.unshift({ run: 'clear-search', label: 'Clear search', sub: `Stop filtering by "${ui.search}"`, icon: 'x' });
+    return actions;
+  }
+
+  function paletteRows() {
+    const ui = GV.ui;
+    const q = String(ui.palette.query || '').trim();
+    const rows = [];
+    let games;
+    if (q) {
+      games = sortList(visibleBase(), 'recent');
+      games = searchList(games, q).slice(0, 6);
+    } else {
+      const recent = visibleBase().filter((g) => g.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed);
+      games = (recent.length ? recent : sortList(visibleBase(), 'name-asc')).slice(0, 4);
+    }
+    for (const g of games) {
+      rows.push({
+        type: 'game',
+        run: `game:${g.id}`,
+        id: g.id,
+        title: g.title,
+        sub: `${g.installed ? 'Installed' : 'Not installed'}${g.playtimeMinutes ? ` · ${fmtPlaytime(g.playtimeMinutes)} played` : ''}${g.versionCount > 1 ? ` · ${g.versionCount} versions` : ''}`,
+        icon: 'gamepad',
+        game: g,
+      });
+    }
+    const actions = paletteActions().filter((a) => {
+      if (!q) return true;
+      const hay = `${a.label} ${a.sub}`.toLowerCase();
+      return q.toLowerCase().split(/\s+/).every((t) => hay.includes(t));
+    });
+    for (const a of actions) rows.push({ type: 'action', run: a.run, title: a.label, sub: a.sub, icon: a.icon });
+    return rows;
+  }
+
+  function renderPaletteModal() {
+    const root = $('#modal-root');
+    const ui = GV.ui;
+    const rows = paletteRows();
+    if (ui.palette.index >= rows.length) ui.palette.index = Math.max(0, rows.length - 1);
+    if (ui.palette.index < 0) ui.palette.index = 0;
+    const q = ui.palette.query || '';
+    const gameRows = rows.filter((r) => r.type === 'game');
+    const actionRows = rows.filter((r) => r.type === 'action');
+    let cursor = 0;
+    const rowHTML = (r) => {
+      const idx = cursor++;
+      const active = idx === ui.palette.index;
+      if (r.type === 'game') {
+        const lc = lcInfo(r.game.launcher);
+        return `<button class="palette-row${active ? ' active' : ''}" type="button" data-action="palette-run" data-run="${esc(r.run)}" data-index="${idx}">`
+          + `<span class="palette-thumb" style="--lc:${esc(lc.color)}"><img data-img="cover" data-id="${esc(r.game.id)}" alt=""><span>${esc(GV.firstLetter(r.game.title))}</span></span>`
+          + `<span class="palette-row-text"><span class="palette-row-title">${esc(r.title)}</span><span class="palette-row-sub">${esc(r.sub)}</span></span>`
+          + `<span class="palette-row-ico">${svg('chevronRight')}</span></button>`;
+      }
+      return `<button class="palette-row${active ? ' active' : ''}" type="button" data-action="palette-run" data-run="${esc(r.run)}" data-index="${idx}">`
+        + `<span class="palette-action-ico">${svg(r.icon)}</span>`
+        + `<span class="palette-row-text"><span class="palette-row-title">${esc(r.title)}</span><span class="palette-row-sub">${esc(r.sub)}</span></span>`
+        + `<span class="palette-row-ico">${svg('chevronRight')}</span></button>`;
+    };
+    let body = '';
+    if (gameRows.length) body += `<div class="palette-group-label">${q ? 'Games' : 'Jump back in'}</div>` + gameRows.map(rowHTML).join('');
+    if (actionRows.length) body += `<div class="palette-group-label">${q ? 'Actions' : 'Commands'}</div>` + actionRows.map(rowHTML).join('');
+    if (!rows.length) body = `<div class="palette-empty">${svg('search')}<span>No games or commands match "${esc(q)}".</span></div>`;
+
+    root.innerHTML = '<div class="overlay palette-overlay" data-action="backdrop">'
+      + '<div class="modal palette-modal glass-modal" role="dialog" aria-modal="true" aria-label="Command palette">'
+      + '<div class="palette-search">'
+      + `<span class="palette-search-ico">${svg('search')}</span>`
+      + `<input id="palette-input" type="text" value="${esc(q)}" placeholder="Search games or run a command..." autocomplete="off" spellcheck="false" aria-label="Search games or commands">`
+      + '<kbd>Esc</kbd></div>'
+      + `<div class="palette-results" id="palette-results">${body}</div>`
+      + '<div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>'
+      + '</div></div>';
+  }
+
+  function movePalette(delta) {
+    const ui = GV.ui;
+    if (ui.modal !== 'palette') return;
+    const rows = paletteRows();
+    if (!rows.length) return;
+    ui.palette.index = (ui.palette.index + delta + rows.length) % rows.length;
+    $$('.palette-row').forEach((el) => {
+      const idx = Number(el.dataset.index);
+      el.classList.toggle('active', idx === ui.palette.index);
+      if (idx === ui.palette.index) {
+        try { el.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+      }
+    });
+  }
+
+  function runPaletteRow(run) {
+    if (!run) return;
+    if (run.startsWith('game:')) {
+      const id = run.slice('game:'.length);
+      const g = GV.mergedGameForId(id);
+      GV.closeModal();
+      if (g) {
+        GV.ui.focusKey = g.groupKey;
+        openDetail(g.id);
+      }
+      return;
+    }
+    const ui = GV.ui;
+    GV.closeModal();
+    switch (run) {
+      case 'view-focus':
+      case 'view-grid':
+      case 'view-list':
+        ui.view = run.slice('view-'.length);
+        if (GV.renderTopbarState) GV.renderTopbarState();
+        if (GV.renderContent) GV.renderContent();
+        break;
+      case 'filter:all':
+      case 'filter:installed':
+      case 'filter:favorites':
+      case 'filter:uninstalled':
+      case 'filter:recent':
+        ui.filter = run.slice('filter:'.length);
+        if (GV.renderSidebar) GV.renderSidebar();
+        if (GV.renderContent) GV.renderContent();
+        break;
+      case 'stats': openStats(); break;
+      case 'settings': openSettings(); break;
+      case 'add': openAdd(); break;
+      case 'scan': if (GV.rescan) GV.rescan(); break;
+      case 'clear-search':
+        ui.search = '';
+        { const inp = $('#search'); if (inp) inp.value = ''; }
+        if (GV.renderTopbarState) GV.renderTopbarState();
+        if (GV.renderContent) GV.renderContent();
+        break;
+      default: break;
+    }
+  }
+
+  /* ================================================================== */
+  /*  Library insights                                                   */
+  /* ================================================================== */
+
+  function statBarsHTML(list, valueKey, formatter, limit) {
+    if (!list.length) return '<div class="stats-empty">Not enough data yet. Launch or install a few games and check back.</div>';
+    const items = list.slice(0, limit);
+    const max = Math.max(...items.map((g) => Number(g[valueKey]) || 0), 1);
+    return `<div class="stat-bars">${items.map((g) => {
+      const val = Number(g[valueKey]) || 0;
+      const pct = Math.max(4, Math.round((val / max) * 100));
+      const lc = lcInfo(g.launcher);
+      return `<button class="stat-bar-row" type="button" data-action="detail" data-id="${esc(g.id)}">`
+        + `<span class="stat-bar-name">${esc(g.title)}</span>`
+        + `<span class="stat-bar-track"><span class="stat-bar-fill" style="width:${pct}%;--lc:${esc(lc.color)}"></span></span>`
+        + `<span class="stat-bar-val">${esc(formatter(val))}</span></button>`;
+    }).join('')}</div>`;
+  }
+
+  function recentRowsHTML(list) {
+    if (!list.length) return '<div class="stats-empty">Nothing played yet through EyadVault. Your launches will show up here.</div>';
+    return `<div class="recent-list">${list.map((g) => `<button class="recent-item" type="button" data-action="detail" data-id="${esc(g.id)}">`
+      + `<span class="recent-item-title">${esc(g.title)}</span>`
+      + `<span class="recent-item-sub">${g.launches ? `${g.launches} ${plural(g.launches, 'launch', 'launches')}` : 'Played'}${g.playtimeMinutes ? ` · ${fmtPlaytime(g.playtimeMinutes)} total` : ''}</span>`
+      + `<span class="recent-item-time">${esc(timeAgo(g.lastPlayed))}</span></button>`).join('')}</div>`;
+  }
+
+  function renderStatsModal() {
+    const root = $('#modal-root');
+    const base = visibleBase();
+    const installed = base.filter((g) => g.installed);
+    const waiting = base.filter((g) => !g.installed);
+    const totalPlay = base.reduce((s, g) => s + (Number(g.playtimeMinutes) || 0), 0);
+    const totalSize = installed.reduce((s, g) => s + (Number(g.sizeBytes) || 0), 0);
+    const favCount = base.filter((g) => g.favorite).length;
+    const rated = base.filter((g) => g.rating > 0);
+    const avgRating = rated.length ? (rated.reduce((s, g) => s + g.rating, 0) / rated.length).toFixed(1) : '-';
+    const noteCount = base.filter((g) => gameNote(g).trim()).length;
+    const launchCount = base.reduce((s, g) => s + (Number(g.launches) || 0), 0);
+    const topPlayed = base.filter((g) => g.playtimeMinutes > 0).sort((a, b) => b.playtimeMinutes - a.playtimeMinutes);
+    const largest = installed.filter((g) => g.sizeBytes > 0).sort((a, b) => b.sizeBytes - a.sizeBytes);
+    const recent = base.filter((g) => g.lastPlayed).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, 6);
+    const topGenreCounts = new Map();
+    for (const g of base) {
+      const d = GV.ui.details[g.id];
+      if (!d || !Array.isArray(d.genres)) continue;
+      for (const genre of d.genres) topGenreCounts.set(genre, (topGenreCounts.get(genre) || 0) + 1);
+    }
+    const topGenres = [...topGenreCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const cards = [
+      ['Games in vault', String(base.length), `${installed.length} installed · ${waiting.length} waiting`],
+      ['Total playtime', fmtTotalPlaytime(totalPlay), `${launchCount} ${plural(launchCount, 'launch', 'launches')} logged here`],
+      ['Installed size', totalSize ? fmtBytes(totalSize) : '0 B', `${installed.length} ${plural(installed.length, 'game')} on disk`],
+      ['Favorites', String(favCount), noteCount ? `${noteCount} ${plural(noteCount, 'journal note')}` : 'Heart games to pin them'],
+      ['Your ratings', String(rated.length), rated.length ? `${avgRating} average rating` : 'Rate games in Focus or details'],
+    ];
+
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal stats-modal glass-modal" role="dialog" aria-modal="true" aria-label="Library insights" tabindex="-1">'
+      + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
+      + '<div class="modal-head"><span class="modal-kicker">Your vault at a glance</span><h2>Library insights</h2><p>Playtime, storage and activity across your unified library.</p></div>'
+      + '<div class="modal-scroll"><div class="stats-body">'
+      + `<div class="stats-cards">${cards.map(([label, value, sub]) => `<div class="glass-card stat-card"><span class="stat-card-label">${esc(label)}</span><span class="stat-card-value">${esc(value)}</span><span class="stat-card-sub">${esc(sub)}</span></div>`).join('')}</div>`
+      + '<div class="stats-grid">'
+      + `<section class="glass-card stats-panel"><div class="card-head"><span class="card-label">Most played</span><span class="card-hint">by tracked playtime</span></div>${statBarsHTML(topPlayed, 'playtimeMinutes', (v) => fmtPlaytime(v), 6)}</section>`
+      + `<section class="glass-card stats-panel"><div class="card-head"><span class="card-label">Largest installed</span><span class="card-hint">disk usage</span></div>${statBarsHTML(largest, 'sizeBytes', (v) => fmtBytes(v), 6)}</section>`
+      + `<section class="glass-card stats-panel wide"><div class="card-head"><span class="card-label">Recent activity</span><span class="card-hint">latest launches</span></div>${recentRowsHTML(recent)}</section>`
+      + (topGenres.length ? `<section class="glass-card stats-panel wide"><div class="card-head"><span class="card-label">Genres you play</span><span class="card-hint">from loaded store details</span></div><div class="genre-chips">${topGenres.map(([name, count]) => `<span class="genre-chip">${esc(name)}<b>${count}</b></span>`).join('')}</div></section>` : '')
+      + '</div></div></div></div></div>';
+  }
+
+  /* ================================================================== */
+  /*  Screenshot viewer                                                  */
+  /* ================================================================== */
+
+  function openShot(id, index) {
+    const g = GV.mergedGameForId(id);
+    if (!g) return;
+    const d = GV.ui.details[g.id];
+    const shots = d && Array.isArray(d.screenshots) ? d.screenshots : [];
+    if (!shots.length) return;
+    const returnTo = GV.ui.modal === 'detail' ? 'detail' : null;
+    const returnId = returnTo ? g.id : null;
+    const idx = Math.max(0, Math.min(shots.length - 1, Number(index) || 0));
+    GV.ui.modal = 'shot';
+    GV.ui.shot = { id: g.id, urls: shots, index: idx, returnTo, returnId };
+    renderModal();
+  }
+
+  function renderShotModal() {
+    const root = $('#modal-root');
+    const shot = GV.ui.shot;
+    if (!shot || !shot.urls || !shot.urls.length) { closeModal(); return; }
+    const idx = Math.max(0, Math.min(shot.urls.length - 1, shot.index));
+    shot.index = idx;
+    const url = shot.urls[idx];
+    root.innerHTML = '<div class="overlay shot-overlay" data-action="backdrop">'
+      + '<div class="shot-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer" tabindex="-1">'
+      + `<button class="modal-close shot-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
+      + `<button class="shot-nav prev" type="button" data-action="shot-prev" aria-label="Previous screenshot"${idx <= 0 ? ' disabled' : ''}>${svg('arrowLeft')}</button>`
+      + `<div class="shot-stage"><img src="${esc(url)}" alt="Screenshot ${idx + 1} of ${shot.urls.length}" draggable="false" referrerpolicy="no-referrer"></div>`
+      + `<button class="shot-nav next" type="button" data-action="shot-next" aria-label="Next screenshot"${idx >= shot.urls.length - 1 ? ' disabled' : ''}>${svg('arrowRight')}</button>`
+      + `<div class="shot-cap">${idx + 1} / ${shot.urls.length}</div>`
+      + '</div></div>';
   }
 
   GV.renderModal = renderModal;
@@ -431,9 +762,14 @@
   GV.openDetail = openDetail;
   GV.openSettings = openSettings;
   GV.openAdd = openAdd;
+  GV.openStats = openStats;
+  GV.openPalette = openPalette;
+  GV.movePalette = movePalette;
+  GV.runPaletteRow = runPaletteRow;
+  GV.openShot = openShot;
   GV.updateDetailDynamic = updateDetailDynamic;
   GV.updateSettingsModal = updateSettingsModal;
   GV.renderSettingsModal = renderSettingsModal;
   GV.renderAddModal = renderAddModal;
-  GV.fetchDetails = fetchDetails;
+  GV.fetchDetails = GV.ensureDetails;
 })();
