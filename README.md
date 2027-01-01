@@ -4,6 +4,8 @@
 
 EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG, EA app, Ubisoft Connect, Battle.net, Riot Client, Rockstar Games, itch.io and standalone installs into one library. Browse, search, install, uninstall and launch everything from a single window — no more digging through five launchers.
 
+**[Download EyadVault for Windows](https://github.com/abdallaeyad102-spec/EyadVault/releases/latest/download/EyadVault-Setup.exe)** — Windows 10/11 x64, no admin prompt.
+
 ![EyadVault](build/icon.png)
 
 ## Highlights
@@ -52,7 +54,7 @@ EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG,
 
 ## Install (Windows)
 
-Download / build `EyadVault-Setup.exe` and run it. The installer is per-user (no admin prompt), creates Desktop and Start-menu shortcuts, and can be removed from Windows Settings → Apps.
+Download the latest [EyadVault-Setup.exe](https://github.com/abdallaeyad102-spec/EyadVault/releases/latest/download/EyadVault-Setup.exe) and run it. The installer is per-user (no admin prompt), creates Desktop and Start-menu shortcuts, and can be removed from Windows Settings → Apps. Windows may show a SmartScreen warning because the installer is not code-signed yet: choose **More info** → **Run anyway**.
 
 A portable build is available in `eyadvault-dist\win-unpacked\EyadVault.exe` after building.
 
