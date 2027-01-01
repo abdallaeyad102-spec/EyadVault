@@ -4,7 +4,7 @@
 
   const GV = window.GV;
   const {
-    $, $$, svg, esc, enc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, initials, plural,
+    $, $$, svg, esc, enc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, initials, firstLetter, plural,
     lcInfo, installLabel, allGames, visibleBase, hydrateImages, bindAvatars, delay, titleKey, gameNote,
     searchList, sortList, filteredGames,
   } = GV;
@@ -45,6 +45,7 @@
     else if (ui.modal === 'add') renderAddModal();
     else if (ui.modal === 'palette') renderPaletteModal();
     else if (ui.modal === 'stats') renderStatsModal();
+    else if (ui.modal === 'epic-free') renderEpicFreeModal();
     else if (ui.modal === 'shot') renderShotModal();
     else root.innerHTML = '';
 
@@ -128,6 +129,12 @@
 
   function openStats() {
     GV.ui.modal = 'stats';
+    GV.ui.detailId = null;
+    renderModal();
+  }
+
+  function openEpicFree() {
+    GV.ui.modal = 'epic-free';
     GV.ui.detailId = null;
     renderModal();
   }
@@ -402,6 +409,7 @@
       + '<div class="modal-head"><span class="modal-kicker">Preferences</span><h2>Settings &amp; accounts</h2><p>Manage accounts, sync your library and choose how EyadVault scans your PC.</p></div>'
       + '<div class="modal-scroll"><div class="settings-body">'
       + '<section class="set-section"><div class="sec-label"><span>Connected accounts</span><span>Detected on this PC</span></div><div class="card" id="set-accounts"></div></section>'
+      + '<section class="set-section"><div class="sec-label"><span>Epic free games</span><span>Weekly auto-claim</span></div><div class="card" id="set-epic-free"></div></section>'
       + '<section class="set-section"><div class="sec-label"><span>Owned games</span><span>Optional · Web API key</span></div><div class="card">'
       + '<label class="field-label" for="api-key-input">Steam Web API key</label>'
       + '<div class="key-row"><input class="input" id="api-key-input" type="password" placeholder="Paste your Steam Web API key" autocomplete="off" spellcheck="false">'
@@ -425,6 +433,8 @@
     if (syncArea) syncArea.innerHTML = syncAreaHtml();
     const prefs = $('#set-prefs');
     if (prefs) prefs.innerHTML = prefsHtml();
+    const epicFree = $('#set-epic-free');
+    if (epicFree) epicFree.innerHTML = epicFreeSettingsHtml();
     const hiddenWrap = $('#set-hidden-wrap');
     if (hiddenWrap) {
       const html = hiddenHtml();
@@ -510,6 +520,7 @@
       { run: 'filter:favorites', label: 'Show favorites', sub: 'Games you pinned', icon: 'heart' },
       { run: 'filter:uninstalled', label: 'Show not installed', sub: 'Owned games waiting to install', icon: 'archive' },
       { run: 'stats', label: 'Open library insights', sub: 'Playtime, disk usage and activity', icon: 'chart' },
+      { run: 'epic-free', label: 'Open Epic free games', sub: 'Claim this week\'s free games on Epic Games', icon: 'sparkles' },
       { run: 'scan', label: 'Rescan library', sub: 'Look for newly installed or removed games', icon: 'refresh' },
       { run: 'add', label: 'Add a game', sub: 'Pick an .exe or shortcut', icon: 'plus' },
       { run: 'settings', label: 'Open settings & accounts', sub: 'Sync, preferences and hidden games', icon: 'settings' },
@@ -638,6 +649,7 @@
         if (GV.renderContent) GV.renderContent();
         break;
       case 'stats': openStats(); break;
+      case 'epic-free': openEpicFree(); break;
       case 'settings': openSettings(); break;
       case 'add': openAdd(); break;
       case 'scan': if (GV.rescan) GV.rescan(); break;
@@ -723,6 +735,139 @@
   }
 
   /* ================================================================== */
+  /*  Epic free games                                                    */
+  /* ================================================================== */
+
+  function cssUrl(url) {
+    return encodeURI(String(url || '')).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29');
+  }
+
+  function epicFreeDateLabel(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+
+  function epicFreeGameMeta(game, upcoming) {
+    const parts = [];
+    if (Number(game.originalPrice) > 0) {
+      const cur = game.currency ? ` ${esc(game.currency)}` : '';
+      parts.push(`${(Number(game.originalPrice) / 100).toFixed(2)}${cur}`);
+    }
+    if (game.seller) parts.push(esc(game.seller));
+    const date = epicFreeDateLabel(upcoming ? game.startDate : game.endDate);
+    if (date) parts.push(upcoming ? `Starts ${esc(date)}` : `Free until ${esc(date)}`);
+    return parts.join(' · ');
+  }
+
+  function epicFreeRowHTML(entry, upcoming, busy) {
+    const game = entry.game || entry || {};
+    const av = upcoming ? { state: 'upcoming' } : (entry.availability || { state: 'unavailable' });
+    const title = game.title || 'Unknown game';
+    const url = game.image || game.wideImage || '';
+    const bg = url && /^https:\/\//i.test(url)
+      ? `<span class="free-cover-bg" style="background-image:url('${esc(cssUrl(url))}')"></span>`
+      : '';
+    let pill = '';
+    let claim = '';
+    if (av.state === 'owned') {
+      pill = '<span class="pill good"><span class="dot"></span>In library</span>';
+    } else if (av.state === 'claimable') {
+      pill = '<span class="pill good"><span class="dot"></span>Free now</span>';
+      claim = `<button class="btn btn-play btn-sm" type="button" data-action="epic-claim" data-id="${esc(game.id)}"${busy ? ' disabled' : ''}>Claim</button>`;
+    } else if (av.state === 'not_free') {
+      pill = `<span class="pill warn" title="${esc(av.detail || '')}"><span class="dot"></span>Not free</span>`;
+    } else if (av.state === 'upcoming') {
+      pill = '<span class="pill versions"><span class="dot"></span>Upcoming</span>';
+    } else {
+      pill = `<span class="pill warn" title="${esc(av.detail || '')}"><span class="dot"></span>Unavailable</span>`;
+    }
+    const store = game.url
+      ? `<button class="btn btn-glass btn-sm" type="button" data-action="open-link" data-url="${esc(game.url)}">${svg('external')}Store page</button>`
+      : '';
+    return `<div class="free-row">`
+      + `<div class="free-cover" style="--lc:${esc(lcInfo('epic').color)}">${bg}<span class="free-cover-letter">${esc(firstLetter(title))}</span></div>`
+      + `<div class="free-info"><div class="free-title">${esc(title)}</div><div class="free-meta">${epicFreeGameMeta(game, upcoming)}</div></div>`
+      + `<div class="free-actions">${pill}${store}${claim}</div>`
+      + '</div>';
+  }
+
+  function epicFreeSettingsHtml() {
+    const ef = (GV.state && GV.state.epicFree) || {};
+    const busy = Boolean(ef.busy);
+    let html = '';
+    if (!ef.connected) {
+      html += `<div class="status-line">${svg('sparkles')}<span>Connect Epic Games to claim the free games Epic gives away each week. EyadVault uses the Epic Games Launcher sign-in on this PC.</span></div>`
+        + `<div class="key-actions"><button class="btn btn-play btn-sm" type="button" data-action="epic-connect"${busy ? ' disabled' : ''}>${svg('sparkles')}${busy ? 'Connecting...' : 'Connect Epic account'}</button></div>`;
+    } else {
+      const checked = ef.lastChecked ? `Last checked ${timeAgo(ef.lastChecked)}` : 'Not checked yet';
+      html += `<div class="status-line ok">${svg('check')}<span>Connected as ${esc(ef.accountName || 'Epic player')} · ${esc(ef.country || 'US')} · ${esc(checked)}</span></div>`
+        + `<div class="toggle-row"><div><div class="tr-title">Claim free games automatically</div><div class="tr-sub">Check Epic's free games at startup and periodically, and claim the ones you do not own yet.</div></div>`
+        + `<button class="switch${ef.autoClaim ? ' on' : ''}" type="button" role="switch" aria-checked="${ef.autoClaim ? 'true' : 'false'}" aria-label="Claim free games automatically" data-action="epic-toggle-auto"${busy ? ' disabled' : ''}></button></div>`
+        + `<div class="key-actions"><button class="btn btn-play btn-sm" type="button" data-action="open-epic-free">${svg('sparkles')}Open free games</button>`
+        + `<button class="btn btn-glass btn-sm" type="button" data-action="epic-check"${busy ? ' disabled' : ''}>${svg('refresh')}${busy ? 'Working...' : 'Check now'}</button>`
+        + `<button class="btn btn-ghost btn-sm" type="button" data-action="epic-disconnect"${busy ? ' disabled' : ''}>${svg('x')}Disconnect</button></div>`;
+    }
+    if (ef.lastError) html += `<div class="status-line err">${svg('alert')}<span>${esc(ef.lastError)}</span></div>`;
+    return html;
+  }
+
+  function renderEpicFreeModal() {
+    const root = $('#modal-root');
+    const ef = (GV.state && GV.state.epicFree) || {};
+    const entries = Array.isArray(ef.entries) ? ef.entries : [];
+    const upcoming = Array.isArray(ef.upcoming) ? ef.upcoming : [];
+    const busy = Boolean(ef.busy);
+    const claimable = entries.filter((e) => e.availability && e.availability.state === 'claimable').length;
+    const checked = ef.lastChecked ? `Last checked ${timeAgo(ef.lastChecked)}` : 'Not checked yet';
+
+    let body;
+    if (!ef.connected) {
+      body = '<div class="free-connect glass-card">'
+        + `<div class="empty-orb">${svg('sparkles')}</div>`
+        + '<h3 class="empty-title">Connect Epic Games</h3>'
+        + '<p class="empty-text">Claim the games Epic gives away each week. EyadVault uses the Epic Games Launcher sign-in already on this PC and never sees your password.</p>'
+        + `<button class="btn btn-play" type="button" data-action="epic-connect"${busy ? ' disabled' : ''}>${svg('sparkles')}${busy ? 'Connecting...' : 'Connect Epic account'}</button>`
+        + '<div class="hint">Open Epic Games Launcher once and sign in, then connect here. Your Epic session is encrypted and stored only on this PC.</div>'
+        + (ef.lastError ? `<div class="status-line err">${svg('alert')}<span>${esc(ef.lastError)}</span></div>` : '')
+        + '</div>';
+    } else {
+      const activeRows = entries.length
+        ? entries.map((e) => epicFreeRowHTML(e, false, busy)).join('')
+        : `<div class="free-empty">${busy ? 'Checking the Epic Games Store...' : 'No free games right now.'}</div>`;
+      const upcomingRows = upcoming.length
+        ? `<div class="free-section-label card-label">Upcoming</div>${upcoming.map((g) => epicFreeRowHTML(g, true, busy)).join('')}`
+        : '';
+      body = '<div class="free-account-row">'
+        + '<div class="free-account-meta">'
+        + `<div class="free-account-name">${esc(ef.accountName || 'Epic player')}</div>`
+        + `<div class="free-account-sub">${esc(ef.country || 'US')} · ${esc(checked)}</div>`
+        + '</div>'
+        + '<div class="free-hero-actions">'
+        + `<button class="btn btn-glass btn-sm" type="button" data-action="epic-check"${busy ? ' disabled' : ''}>${svg('refresh')}Check now</button>`
+        + `<button class="btn btn-play btn-sm" type="button" data-action="epic-claim-all"${busy || claimable === 0 ? ' disabled' : ''}>${svg('sparkles')}Claim all${claimable ? ` (${claimable})` : ''}</button>`
+        + '</div></div>'
+        + `<div class="glass-card free-toggle-card"><div class="toggle-row"><div><div class="tr-title">Claim free games automatically</div>`
+        + '<div class="tr-sub">EyadVault checks Epic Games Store free games at startup and periodically, and claims the ones you do not own yet. Some offers may still ask you to finish in the store.</div></div>'
+        + `<button class="switch${ef.autoClaim ? ' on' : ''}" type="button" role="switch" aria-checked="${ef.autoClaim ? 'true' : 'false'}" aria-label="Claim free games automatically" data-action="epic-toggle-auto"${busy ? ' disabled' : ''}></button></div></div>`
+        + (busy ? `<div class="status-line"><span class="spinner sm"></span><span>Working with Epic Games...</span></div>` : '')
+        + (ef.lastError ? `<div class="status-line err">${svg('alert')}<span>${esc(ef.lastError)}</span></div>` : '')
+        + `<div class="glass-card free-list-card"><div class="card-head"><span class="card-label">Free now</span><span class="card-hint">${entries.length} ${plural(entries.length, 'offer')}</span></div>`
+        + `<div class="free-list">${activeRows}</div>${upcomingRows}</div>`
+        + '<div class="hint">Claims use Epic\'s own free purchase API. If Epic asks for checkout or a captcha, finish that claim on the store page.</div>'
+        + `<div class="key-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="epic-disconnect"${busy ? ' disabled' : ''}>${svg('x')}Disconnect Epic account</button></div>`;
+    }
+
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal epic-free-modal glass-modal" role="dialog" aria-modal="true" aria-label="Epic free games" tabindex="-1">'
+      + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
+      + '<div class="modal-head"><span class="modal-kicker">Epic Games Store</span><h2>Free games</h2><p>Claim the games Epic gives away each week, or let EyadVault claim them for you automatically.</p></div>'
+      + `<div class="modal-scroll"><div class="epic-free-body">${body}</div></div>`
+      + '</div></div>';
+  }
+
+  /* ================================================================== */
   /*  Screenshot viewer                                                  */
   /* ================================================================== */
 
@@ -763,6 +908,7 @@
   GV.openSettings = openSettings;
   GV.openAdd = openAdd;
   GV.openStats = openStats;
+  GV.openEpicFree = openEpicFree;
   GV.openPalette = openPalette;
   GV.movePalette = movePalette;
   GV.runPaletteRow = runPaletteRow;

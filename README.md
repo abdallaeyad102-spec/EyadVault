@@ -12,6 +12,7 @@ EyadVault gathers the games from Steam, Epic Games, Xbox / Microsoft Store, GOG,
 - **Owned but not installed, out of the box** — without any API key, EyadVault reads the local caches already on your PC:
   - **Steam**: `appcache/librarycache` + `appcache/appinfo`, so Steam library games that aren’t installed show up with box art and hero art.
   - **Epic Games**: the launcher’s `library-cache.json` + `catalog-cache.json` (plus its cached images), so owned Epic games that aren’t installed show up with covers, hero art, descriptions, genres and playtime.
+- **Epic free games, automatically** — connect your Epic Games account in Settings (it reuses the Epic Games Launcher sign-in already on this PC; EyadVault never sees your password). Open **Epic free games** from Settings or the command palette to see this week’s offers and upcoming games, claim one with **Claim**, or use **Claim all**. With **Claim free games automatically** on, EyadVault checks at startup, hourly while running, and claims every offer you do not own yet. Before every claim it re-checks the live price and your entitlements, then confirms the game arrived in your Epic library and refreshes your library. Tokens are encrypted with Windows DPAPI and stored only on this PC; offers that need checkout or a captcha are left for you to finish on the store page.
 - **Optional Steam Web API sync** — paste a free Steam Web API key in Settings for exact per-account ownership and playtime for the selected Steam account. The key is encrypted with Windows DPAPI via Electron `safeStorage` and stored only on this PC.
 - **Install games** — click **Install** on any not-installed game (card, hero or detail view). EyadVault hands off to the source’s own install flow (`steam://install/<appid>` or `com.epicgames.launcher://apps/…?action=install`), the normal install dialog appears, and EyadVault refreshes when the install finishes.
 - **Uninstall games** — click **Uninstall** in a game’s detail view:
@@ -77,7 +78,7 @@ Build output goes to `..\eyadvault-dist\` (`EyadVault-Setup.exe`, `win-unpacked\
 
 | Path | Purpose |
 | --- | --- |
-| `%APPDATA%\EyadVault\settings.json` | Favorites, hidden games, custom games, play history and sessions, ratings, journal notes, preferred versions for duplicate games, settings, encrypted Steam API key, Steam owned-library cache |
+| `%APPDATA%\EyadVault\settings.json` | Favorites, hidden games, custom games, play history and sessions, ratings, journal notes, preferred versions for duplicate games, settings, encrypted Steam API key, Steam owned-library cache, encrypted Epic refresh token and free-game claim history |
 | `%APPDATA%\EyadVault\library-cache.json` | Last scan result, shown instantly on next launch |
 | `%APPDATA%\EyadVault\img-cache\` | Cached cover / hero images downloaded from Steam’s CDN |
 | `%APPDATA%\EyadVault\icon-cache\` | Extracted executable icons for standalone / custom games |
@@ -85,7 +86,7 @@ Build output goes to `..\eyadvault-dist\` (`EyadVault-Setup.exe`, `win-unpacked\
 | `%LOCALAPPDATA%\com.epicgames.eglv2\` | Read-only source of the local Epic Games library, playtime and cached art |
 | `build/icon.ico` | App / taskbar / installer icon generated from `build/logo.png` |
 
-Network requests are limited to Steam (`store.steampowered.com` store search / appdetails, `api.steampowered.com` only when you provide a Web API key, `steamcommunity.com` public profile avatars, Steam’s image CDNs) and Epic Games’ image CDN (`cdn1.epicgames.com`) when an Epic cover or hero isn’t cached locally. No game data ever leaves your PC; the Epic data is only read locally and sent to Epic’s own services when you install, uninstall or use Epic features.
+Network requests are limited to Steam (`store.steampowered.com` store search / appdetails, `api.steampowered.com` only when you provide a Web API key, `steamcommunity.com` public profile avatars, Steam’s image CDNs), Epic Games’ image CDN (`cdn1.epicgames.com`) when an Epic cover or hero isn’t cached locally, and — only after you connect Epic Games — Epic’s own account, entitlement, catalog, store and purchase services for free-game checks and claims. No game data ever leaves your PC; passwords are never read or stored, only an encrypted Epic session refresh token.
 
 ## Project layout
 
@@ -97,6 +98,7 @@ lib/steamlocal.js       Steam local library discovery: librarycache art, appinfo
 lib/epiclocal.js        Epic local library discovery: library/catalog caches, playtime, cached art, installations.jsonl
 lib/appinfo.js          Steam appcache/appinfo sharded (and legacy) binary VDF parser
 lib/meta.js             Steam store search for non-Steam art, appdetails enrichment + store text decoding
+lib/epicfree.js         Epic free-games discovery, ownership/price checks, quickPurchase claims and launcher sign-in bootstrap
 lib/vdf.js              Small text VDF parser (loginusers.vdf, libraryfolders.vdf, appmanifest_*.acf)
 public/                 Renderer (vanilla JS, no framework): index.html, css (Tidal Glass theme), js (core, views, modals, app, icons), fonts, assets
 build/                  logo.png (master logo) + generated icon.ico / icon.png used for the window, taskbar and installer
@@ -117,7 +119,9 @@ After any install or uninstall EyadVault rescans automatically (shortly after th
 
 ## Smoke testing (development)
 
-Set `GV_SHOT` to a PNG path and optionally `GV_SMOKE_ACTION` (`main`, `grid`, `list`, `focus`, `detail`, `versions`, `versions-switch`, `personal`, `palette`, `palette-empty`, `stats`, `shot`, `settings`, `add`, `scrolldown`, `empty`, `typo`, `favorites`, `recent`, `installed`, `uninstalled`, `uninstalled-detail`, `epic`, `epic-detail`) before launching Electron. The app loads, applies the action, waits for images, saves a screenshot to `GV_SHOT`, prints `SMOKE_RENDERER_OK` / `SMOKE_RENDERER_ERRORS` and quits. Smoke mode never launches, installs, uninstalls or claims real games.
+Set `GV_SHOT` to a PNG path and optionally `GV_SMOKE_ACTION` (`main`, `grid`, `list`, `focus`, `detail`, `versions`, `versions-switch`, `personal`, `palette`, `palette-empty`, `stats`, `shot`, `epic-free`, `epic-free-settings`, `settings`, `add`, `scrolldown`, `empty`, `typo`, `favorites`, `recent`, `installed`, `uninstalled`, `uninstalled-detail`, `epic`, `epic-detail`) before launching Electron. Set `GV_SMOKE_EPIC_FREE_FIXTURE=1` in smoke mode to show sample Epic free-game entries without signing in. The app loads, applies the action, waits for images, saves a screenshot to `GV_SHOT`, prints `SMOKE_RENDERER_OK` / `SMOKE_RENDERER_ERRORS` and quits. Smoke mode never launches, installs, uninstalls or claims real games, and never starts the real auto-claim jobs.
+
+Run the offline Epic free-games unit checks with `npm test` (fixtures only; no network, no account).
 
 ```powershell
 $env:GV_SHOT="$env:TEMP\eyadvault-main.png"; $env:GV_SMOKE_ACTION="main"; npx electron .

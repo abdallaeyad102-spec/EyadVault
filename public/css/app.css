@@ -2459,6 +2459,116 @@ body.ready .app { opacity: 1; }
 }
 .genre-chip b { font-size: 9.5px; color: var(--accent); }
 
+/* ---- Epic free games modal ---- */
+
+.epic-free-modal { width: min(860px, 100%); }
+.epic-free-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 28px 26px; }
+
+.free-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 30px 24px;
+  text-align: center;
+}
+.free-connect .empty-text { margin-bottom: 14px; }
+.free-connect .hint { max-width: 460px; margin-top: 12px; }
+.free-connect .status-line { justify-content: center; margin-top: 10px; }
+
+.free-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 4px;
+}
+.free-account-meta { min-width: 0; }
+.free-account-name {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.free-account-sub { margin-top: 2px; font-size: 11px; color: var(--text-3); }
+.free-hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.free-toggle-card { padding: 3px 14px; border-radius: 16px; }
+.free-toggle-card .toggle-row { border-bottom: none; padding: 8px 2px; }
+
+.free-list-card { padding: 15px 16px 10px; }
+.free-list { display: flex; flex-direction: column; }
+.free-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+}
+.free-row:last-child { border-bottom: none; }
+.free-cover {
+  position: relative;
+  width: 54px;
+  height: 72px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(120% 90% at 20% 12%, color-mix(in srgb, var(--lc, #a9d7ff) 45%, transparent), transparent 60%),
+    linear-gradient(155deg, #16243a, #0a121f);
+}
+.free-cover-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background-size: cover;
+  background-position: center;
+}
+.free-cover-letter {
+  position: relative;
+  z-index: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.42);
+}
+.free-info { flex: 1; min-width: 0; }
+.free-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.free-meta {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.free-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+}
+.free-actions .pill { height: 24px; }
+.free-section-label { display: block; margin: 12px 2px 4px; }
+.free-empty { padding: 18px 4px; font-size: 12px; color: var(--text-3); }
+.epic-free-modal .hint { margin-top: 2px; padding: 0 2px; }
+
 /* ---- screenshot viewer ---- */
 
 .shot-overlay { padding: 30px 70px; background: rgba(2, 5, 10, 0.84); backdrop-filter: blur(20px); }

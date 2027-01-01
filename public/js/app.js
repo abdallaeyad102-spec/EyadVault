@@ -21,6 +21,8 @@
       else GV.renderModal();
     } else if (ui.modal === 'settings') {
       GV.updateSettingsModal();
+    } else if (ui.modal === 'epic-free') {
+      GV.renderModal();
     }
   }
   GV.renderAll = renderAll;
@@ -219,6 +221,92 @@
   }
   GV.setRating = setRating;
   GV.saveNote = saveNote;
+
+  async function epicConnect() {
+    try {
+      const res = await API.connectEpicFree();
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast('ok', 'Epic Games connected. Free games updated.');
+      else toast('err', (res && res.error) || 'Could not connect Epic Games.');
+    } catch (err) {
+      toast('err', 'Could not connect Epic Games.');
+    }
+  }
+
+  async function epicDisconnect() {
+    try {
+      const res = await API.disconnectEpicFree();
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast('info', 'Epic Games disconnected.');
+      else toast('err', (res && res.error) || 'Could not disconnect Epic Games.');
+    } catch (err) {
+      toast('err', 'Could not disconnect Epic Games.');
+    }
+  }
+
+  async function epicCheck() {
+    try {
+      const res = await API.checkEpicFree();
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) {
+        const ef = (res.state && res.state.epicFree) || GV.state.epicFree || {};
+        const entries = Array.isArray(ef.entries) ? ef.entries : [];
+        const free = entries.filter((e) => e.availability && e.availability.state === 'claimable').length;
+        toast('ok', free ? `Free games updated - ${free} ready to claim.` : 'Free games updated.', { ttl: 3200 });
+      } else {
+        toast('err', (res && res.error) || 'Could not check Epic free games.');
+      }
+    } catch (err) {
+      toast('err', 'Could not check Epic free games.');
+    }
+  }
+
+  async function epicClaimAll() {
+    try {
+      const res = await API.claimAllEpicFree();
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast('ok', 'Checked Epic free games. Available games were claimed.', { ttl: 3600 });
+      else toast('err', (res && res.error) || 'Could not claim Epic free games.');
+    } catch (err) {
+      toast('err', 'Could not claim Epic free games.');
+    }
+  }
+
+  async function epicClaim(id) {
+    try {
+      const res = await API.claimEpicFree(id);
+      if (res && res.state) setState(res.state);
+      const o = res && res.outcome;
+      if (!res || !res.ok) {
+        toast('err', (res && res.error) || (o && o.detail) || 'Could not claim that game.');
+        return;
+      }
+      if (!o || o.state === 'claimed') {
+        toast('ok', o && o.orderId ? 'Claimed on Epic Games!' : 'Already in your Epic Games library.');
+      } else if (o.state === 'unconfirmed') {
+        toast('info', o.detail || 'Epic accepted the claim; checking your library soon.', { ttl: 5200 });
+      } else if (o.state === 'not_free') {
+        toast('info', o.detail || 'That game is not free right now.');
+      } else if (o.state === 'rejected' || o.state === 'failed') {
+        toast('err', o.detail || 'Epic could not claim that game.');
+      } else {
+        toast('info', o.detail || 'Claim requested.');
+      }
+    } catch (err) {
+      toast('err', 'Could not claim that game.');
+    }
+  }
+
+  async function epicToggleAuto() {
+    const current = Boolean(GV.state && GV.state.epicFree && GV.state.epicFree.autoClaim);
+    try {
+      const res = await API.setEpicFreeAuto(!current);
+      if (res && res.state) setState(res.state);
+      toast('info', !current ? 'EyadVault will claim Epic free games automatically.' : 'Automatic Epic free game claims are off.');
+    } catch (err) {
+      toast('err', 'Could not save that setting.');
+    }
+  }
 
   function handleFocusSelect(id) {
     const g = GV.mergedGameForId(id);
@@ -444,6 +532,13 @@
         break;
       case 'open-add': GV.openAdd(); break;
       case 'open-settings': GV.openSettings(); break;
+      case 'open-epic-free': GV.openEpicFree(); break;
+      case 'epic-connect': epicConnect(); break;
+      case 'epic-disconnect': epicDisconnect(); break;
+      case 'epic-check': epicCheck(); break;
+      case 'epic-claim-all': epicClaimAll(); break;
+      case 'epic-claim': epicClaim(id); break;
+      case 'epic-toggle-auto': epicToggleAuto(); break;
       case 'close-modal': GV.closeModal(); break;
       case 'detail': GV.openDetail(id); break;
       case 'focus-select': handleFocusSelect(id); break;
@@ -781,6 +876,12 @@
       GV.openPalette('');
     } else if (action === 'stats') {
       GV.openStats();
+    } else if (action === 'epic-free') {
+      GV.openEpicFree();
+      await delay(250);
+    } else if (action === 'epic-free-settings') {
+      GV.openSettings();
+      await delay(250);
     } else if (action === 'shot') {
       const g = allGames().find((x) => x.steamAppId && x.installed) || allGames().find((x) => x.steamAppId);
       if (g) {
@@ -846,6 +947,7 @@
           rating: detailGame ? detailGame.rating : (focusGame ? focusGame.rating : 0),
           noteLength: detailGame ? String(detailGame.note || '').length : (focusGame ? String(focusGame.note || '').length : 0),
           screenshots: document.querySelectorAll('.shot-card:not(.shot-more)').length,
+          freeGames: (GV.state && GV.state.epicFree && Array.isArray(GV.state.epicFree.entries)) ? GV.state.epicFree.entries.length : 0,
           gridGroups: document.querySelectorAll('.poster-group').length,
           paletteRows: document.querySelectorAll('.palette-row').length,
           skeletons: document.querySelectorAll('.desc-skeleton').length,

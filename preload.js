@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('eyadvault', {
   setGroupMeta: (key, meta) => ipcRenderer.invoke('gv:set-group-meta', { key, meta }),
   saveSettings: (patch) => ipcRenderer.invoke('gv:save-settings', patch),
   syncSteam: () => ipcRenderer.invoke('gv:sync-steam'),
+  connectEpicFree: () => ipcRenderer.invoke('gv:epic-free-connect'),
+  disconnectEpicFree: () => ipcRenderer.invoke('gv:epic-free-disconnect'),
+  checkEpicFree: () => ipcRenderer.invoke('gv:epic-free-check'),
+  claimAllEpicFree: () => ipcRenderer.invoke('gv:epic-free-claim-all'),
+  claimEpicFree: (id) => ipcRenderer.invoke('gv:epic-free-claim', id),
+  setEpicFreeAuto: (value) => ipcRenderer.invoke('gv:epic-free-set-auto', value),
   getDetails: (id) => ipcRenderer.invoke('gv:game-details', id),
   openExternal: (url) => ipcRenderer.invoke('gv:open-external', url),
   onState: (cb) => {

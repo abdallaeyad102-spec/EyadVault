@@ -11,6 +11,7 @@ const { spawn, execFile } = require('node:child_process');
 
 const { scanAll, steamArt, LAUNCHER_META, STEAM_SKIP_APPIDS, STEAM_SKIP_RE } = require('./lib/scanner');
 const meta = require('./lib/meta');
+const epicfree = require('./lib/epicfree');
 
 const APP_NAME = 'EyadVault';
 const APP_VERSION = require('./package.json').version;
@@ -84,6 +85,17 @@ const DEFAULT_STORE = () => ({
   preferredVersions: {},
   ratings: {},
   notes: {},
+  epicFree: {
+    autoClaim: true,
+    refreshTokenEnc: '',
+    accountId: '',
+    displayName: '',
+    country: 'US',
+    lastChecked: 0,
+    lastStatus: '',
+    lastError: '',
+    claimed: {},
+  },
 });
 
 let store = DEFAULT_STORE();
@@ -101,6 +113,8 @@ function loadStore() {
     if (!store.preferredVersions || typeof store.preferredVersions !== 'object' || Array.isArray(store.preferredVersions)) store.preferredVersions = {};
     if (!store.ratings || typeof store.ratings !== 'object' || Array.isArray(store.ratings)) store.ratings = {};
     if (!store.notes || typeof store.notes !== 'object' || Array.isArray(store.notes)) store.notes = {};
+    store.epicFree = { ...DEFAULT_STORE().epicFree, ...(store.epicFree || {}) };
+    if (!store.epicFree.claimed || typeof store.epicFree.claimed !== 'object' || Array.isArray(store.epicFree.claimed)) store.epicFree.claimed = {};
   } catch {
     store = DEFAULT_STORE();
   }
@@ -439,10 +453,302 @@ function composeFromRaw(raw) {
   return lib;
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Epic free games (auto-claim)                                               */
+/* -------------------------------------------------------------------------- */
+
+const epicFreeRuntime = {
+  busy: false,
+  loaded: false,
+  entries: [],
+  upcoming: [],
+  errors: [],
+};
+
+function sanitizeEpicFree() {
+  const ef = store.epicFree || DEFAULT_STORE().epicFree;
+  return {
+    connected: Boolean(decryptSecret(ef.refreshTokenEnc)),
+    accountName: ef.displayName || '',
+    country: ef.country || 'US',
+    autoClaim: ef.autoClaim !== false,
+    lastChecked: ef.lastChecked || 0,
+    lastStatus: ef.lastStatus || '',
+    lastError: ef.lastError || '',
+    claimed: ef.claimed || {},
+    busy: epicFreeRuntime.busy,
+    loaded: epicFreeRuntime.loaded,
+    entries: epicFreeRuntime.entries,
+    upcoming: epicFreeRuntime.upcoming,
+    errors: epicFreeRuntime.errors,
+  };
+}
+
+function saveEpicTokens(tokens) {
+  const ef = store.epicFree;
+  if (tokens && tokens.refreshToken) ef.refreshTokenEnc = encryptSecret(tokens.refreshToken);
+  if (tokens && tokens.accountId) ef.accountId = tokens.accountId;
+  if (tokens && tokens.displayName) ef.displayName = tokens.displayName;
+  if (tokens && tokens.country) ef.country = tokens.country;
+  saveStore();
+  broadcastState();
+}
+
+function epicFreeClient() {
+  const ef = store.epicFree || {};
+  const refreshToken = decryptSecret(ef.refreshTokenEnc);
+  if (!refreshToken) throw new Error('Connect Epic Games in Settings first.');
+  return new epicfree.EpicClient({
+    refreshToken,
+    onTokens: async (tokens) => saveEpicTokens(tokens),
+  });
+}
+
+function handleEpicFreeError(err) {
+  const message = String((err && err.message) || err);
+  store.epicFree.lastError = message;
+  if (epicfree.isSessionExpired(err)) {
+    store.epicFree.refreshTokenEnc = '';
+    store.epicFree.accountId = '';
+    store.epicFree.lastStatus = 'expired';
+    epicFreeRuntime.entries = [];
+    epicFreeRuntime.upcoming = [];
+    epicFreeRuntime.errors = [];
+    epicFreeRuntime.loaded = false;
+  } else {
+    store.epicFree.lastStatus = 'error';
+  }
+  saveStore();
+  return message;
+}
+
+function epicFreeEntryUpdate(game, outcome) {
+  const entry = epicFreeRuntime.entries.find((e) => e.game && e.game.id === game.id);
+  if (!entry) return;
+  if (outcome.state === 'claimed' || outcome.state === 'unconfirmed') entry.availability = { state: 'owned' };
+  else if (outcome.state === 'not_free') entry.availability = { state: 'not_free', detail: outcome.detail || '' };
+}
+
+function recordEpicClaim(game, outcome) {
+  store.epicFree.claimed[game.id] = {
+    state: outcome.state,
+    orderId: outcome.orderId || '',
+    detail: outcome.detail || '',
+    title: game.title,
+    at: Date.now(),
+  };
+  epicFreeEntryUpdate(game, outcome);
+  if (outcome.state === 'claimed' || outcome.state === 'unconfirmed') {
+    store.epicFree.lastChecked = Date.now();
+    runScan().catch(() => {});
+  }
+  saveStore();
+}
+
+async function epicFreeRefresh(auto) {
+  if (epicFreeRuntime.busy) return { ok: false, error: 'Epic free games are already being checked.', state: getState() };
+  if (!decryptSecret(store.epicFree.refreshTokenEnc)) return { ok: false, error: 'Connect Epic Games in Settings first.', state: getState() };
+  epicFreeRuntime.busy = true;
+  store.epicFree.lastError = '';
+  broadcastState();
+  try {
+    const client = epicFreeClient();
+    if (auto) {
+      const result = await client.autoClaim({ pollAttempts: 8, pollIntervalMs: 2500 });
+      epicFreeRuntime.entries = result.report.active;
+      epicFreeRuntime.upcoming = result.report.upcoming;
+      epicFreeRuntime.errors = result.report.errors;
+      epicFreeRuntime.loaded = true;
+      for (const claim of result.claims) recordEpicClaim(claim.game, claim.outcome);
+      store.epicFree.lastChecked = Date.now();
+      store.epicFree.lastStatus = 'ok';
+      store.epicFree.lastError = '';
+      saveStore();
+      return { ok: true, state: getState(), claims: result.claims.length };
+    }
+    const report = await client.check();
+    epicFreeRuntime.entries = report.active;
+    epicFreeRuntime.upcoming = report.upcoming;
+    epicFreeRuntime.errors = report.errors;
+    epicFreeRuntime.loaded = true;
+    store.epicFree.lastChecked = Date.now();
+    store.epicFree.lastStatus = 'ok';
+    store.epicFree.lastError = '';
+    saveStore();
+    return { ok: true, state: getState() };
+  } catch (err) {
+    return { ok: false, error: handleEpicFreeError(err), state: getState() };
+  } finally {
+    epicFreeRuntime.busy = false;
+    saveStore();
+    broadcastState();
+  }
+}
+
+async function epicFreeConnect() {
+  if (epicFreeRuntime.busy) return { ok: false, error: 'Epic free games are already busy.', state: getState() };
+  epicFreeRuntime.busy = true;
+  store.epicFree.lastError = '';
+  broadcastState();
+  try {
+    const session = await epicfree.loginFromLauncher();
+    saveEpicTokens(session);
+    const client = epicFreeClient();
+    const auto = store.epicFree.autoClaim !== false;
+    if (auto) {
+      const result = await client.autoClaim({ pollAttempts: 8, pollIntervalMs: 2500 });
+      epicFreeRuntime.entries = result.report.active;
+      epicFreeRuntime.upcoming = result.report.upcoming;
+      epicFreeRuntime.errors = result.report.errors;
+      epicFreeRuntime.loaded = true;
+      for (const claim of result.claims) recordEpicClaim(claim.game, claim.outcome);
+    } else {
+      const report = await client.check();
+      epicFreeRuntime.entries = report.active;
+      epicFreeRuntime.upcoming = report.upcoming;
+      epicFreeRuntime.errors = report.errors;
+      epicFreeRuntime.loaded = true;
+    }
+    store.epicFree.lastChecked = Date.now();
+    store.epicFree.lastStatus = 'ok';
+    store.epicFree.lastError = '';
+    saveStore();
+    return { ok: true, state: getState() };
+  } catch (err) {
+    return { ok: false, error: handleEpicFreeError(err), state: getState() };
+  } finally {
+    epicFreeRuntime.busy = false;
+    saveStore();
+    broadcastState();
+  }
+}
+
+function epicFreeDisconnect() {
+  if (epicFreeRuntime.busy) return { ok: false, error: 'Epic free games are busy right now.', state: getState() };
+  store.epicFree.refreshTokenEnc = '';
+  store.epicFree.accountId = '';
+  store.epicFree.lastError = '';
+  store.epicFree.lastStatus = '';
+  store.epicFree.lastChecked = 0;
+  epicFreeRuntime.entries = [];
+  epicFreeRuntime.upcoming = [];
+  epicFreeRuntime.errors = [];
+  epicFreeRuntime.loaded = false;
+  saveStore();
+  broadcastState();
+  return { ok: true, state: getState() };
+}
+
+function epicFreeSetAuto(value) {
+  store.epicFree.autoClaim = Boolean(value);
+  saveStore();
+  broadcastState();
+  if (store.epicFree.autoClaim && decryptSecret(store.epicFree.refreshTokenEnc) && !epicFreeRuntime.busy) {
+    epicFreeRefresh(true).catch(() => {});
+  }
+  return { ok: true, state: getState() };
+}
+
+async function epicFreeClaimOne(offerId) {
+  if (epicFreeRuntime.busy) return { ok: false, error: 'Epic free games are already busy.', state: getState() };
+  const entry = epicFreeRuntime.entries.find((e) => e.game && e.game.id === offerId && e.availability && e.availability.state === 'claimable');
+  if (!entry) return { ok: false, error: 'That game is not available to claim right now.', state: getState() };
+  epicFreeRuntime.busy = true;
+  store.epicFree.lastError = '';
+  broadcastState();
+  try {
+    const client = epicFreeClient();
+    const outcome = await client.claim(entry.game, { pollAttempts: 8, pollIntervalMs: 2500 });
+    recordEpicClaim(entry.game, outcome);
+    if (outcome.state === 'failed' || outcome.state === 'rejected') store.epicFree.lastError = outcome.detail || '';
+    return { ok: outcome.state !== 'failed', outcome, state: getState() };
+  } catch (err) {
+    return { ok: false, error: handleEpicFreeError(err), state: getState() };
+  } finally {
+    epicFreeRuntime.busy = false;
+    store.epicFree.lastChecked = Date.now();
+    saveStore();
+    broadcastState();
+  }
+}
+
+function epicFreeAutoRunIfDue() {
+  if (SMOKE_MODE || epicFreeRuntime.busy) return;
+  if (store.epicFree.autoClaim === false) return;
+  if (!decryptSecret(store.epicFree.refreshTokenEnc)) return;
+  const last = Number(store.epicFree.lastChecked) || 0;
+  if (last && Date.now() - last < 6 * 3600 * 1000) return;
+  epicFreeRefresh(true).catch(() => {});
+}
+
+function epicFreeStartupCheckIfIdle() {
+  if (SMOKE_MODE || epicFreeRuntime.busy) return;
+  if (!decryptSecret(store.epicFree.refreshTokenEnc)) return;
+  if (store.epicFree.autoClaim !== false) { epicFreeAutoRunIfDue(); return; }
+  const last = Number(store.epicFree.lastChecked) || 0;
+  if (last && Date.now() - last < 6 * 3600 * 1000) return;
+  epicFreeRefresh(false).catch(() => {});
+}
+
+function scheduleEpicFreeJobs() {
+  if (SMOKE_MODE) return;
+  const startup = setTimeout(() => epicFreeStartupCheckIfIdle(), 15000);
+  if (startup.unref) startup.unref();
+  const periodic = setInterval(() => {
+    if (store.epicFree.autoClaim !== false) epicFreeAutoRunIfDue();
+  }, 60 * 60 * 1000);
+  if (periodic.unref) periodic.unref();
+}
+
+function epicFreeSmokeFixture() {
+  const end = '2027-01-07T16:00:00.000Z';
+  const start = '2027-01-08T16:00:00.000Z';
+  const game = (id, title, seller, price) => ({
+    id,
+    namespace: `ns-${id}`,
+    title,
+    offerType: 'BASE_GAME',
+    seller,
+    slug: id,
+    url: `https://store.epicgames.com/en-US/p/${id}`,
+    image: null,
+    wideImage: null,
+    originalPrice: price,
+    currency: 'USD',
+    startDate: start,
+    endDate: end,
+  });
+  return {
+    connected: true,
+    accountName: 'Fixture Player',
+    country: 'US',
+    autoClaim: true,
+    lastChecked: Date.now() - 120000,
+    lastStatus: 'ok',
+    lastError: '',
+    claimed: {},
+    busy: false,
+    loaded: true,
+    entries: [
+      { game: game('fixture-control', 'Control Ultimate Edition', 'Remedy Entertainment', 3999), availability: { state: 'claimable' }, catalogItemIds: [] },
+      { game: game('fixture-death', "Death Stranding Director's Cut", '505 Games', 3999), availability: { state: 'owned' }, catalogItemIds: [] },
+      { game: game('fixture-sniper', 'Sniper Elite 5', 'Rebellion', 3999), availability: { state: 'not_free', detail: 'Not free right now (19.99 USD instead of 39.99 USD)' }, catalogItemIds: [] },
+    ],
+    upcoming: [
+      game('fixture-evil', 'The Evil Within 2', 'Bethesda Softworks', 1999),
+      game('fixture-fallout', 'Fallout 76', 'Bethesda Softworks', 3999),
+    ],
+    errors: [],
+  };
+}
+
 function getState() {
+  const epicFree = sanitizeEpicFree();
+  if (SMOKE_MODE && process.env.GV_SMOKE_EPIC_FREE_FIXTURE === '1') Object.assign(epicFree, epicFreeSmokeFixture());
   return {
     library,
     settings: sanitizeSettings(),
+    epicFree,
     version: APP_VERSION,
     packaged: app.isPackaged,
   };
@@ -1275,6 +1581,12 @@ function registerIpc() {
     const syncResult = await syncSteamOwned({ force: true });
     return { ...syncResult, state: getState() };
   });
+  ipcMain.handle('gv:epic-free-connect', async () => epicFreeConnect());
+  ipcMain.handle('gv:epic-free-disconnect', async () => epicFreeDisconnect());
+  ipcMain.handle('gv:epic-free-check', async () => epicFreeRefresh(false));
+  ipcMain.handle('gv:epic-free-claim-all', async () => epicFreeRefresh(true));
+  ipcMain.handle('gv:epic-free-claim', async (_e, id) => epicFreeClaimOne(String(id || '')));
+  ipcMain.handle('gv:epic-free-set-auto', async (_e, value) => epicFreeSetAuto(Boolean(value)));
 
   ipcMain.handle('gv:game-details', async (_e, id) => {
     const game = gamesById.get(String(id || ''));
@@ -1435,6 +1747,7 @@ if (!gotLock) {
     if (store.startWithWindows) applyAutoStart(true);
 
     createWindow();
+    scheduleEpicFreeJobs();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
