@@ -1,4 +1,4 @@
-/* EyadVault renderer - detail, settings, add, command palette, insights and screenshot modals. */
+/* Riftline renderer - detail, settings, add, command palette, insights and screenshot modals. */
 (function () {
   'use strict';
 
@@ -34,10 +34,15 @@
   /*  Modal shell                                                        */
   /* ================================================================== */
 
+  let previousFocus;
   function renderModal() {
     const root = $('#modal-root');
     if (!root) return;
     const ui = GV.ui;
+    const app = $('#app');
+    if (!app.inert && ui.modal) previousFocus = document.activeElement;
+    app.inert = Boolean(ui.modal);
+    const oldScroll = $('.installs-modal .modal-scroll', root)?.scrollTop || 0;
     if (!ui.modal) {
       root.innerHTML = '';
       return;
@@ -53,6 +58,8 @@
     else root.innerHTML = '';
 
     if (root.firstElementChild) {
+      const scroll = $('.installs-modal .modal-scroll', root);
+      if (scroll) scroll.scrollTop = oldScroll;
       hydrateImages(root);
       bindAvatars(root);
       const modal = $('.modal', root) || $('.shot-viewer', root);
@@ -95,7 +102,11 @@
     ui.palette = { query: '', index: 0 };
     const root = $('#modal-root');
     if (root) root.innerHTML = '';
+    $('#app').inert = false;
     if (hadModal && GV.renderContent) GV.renderContent();
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    else if (hadModal) ($('.shelf-card.active') || $('#content')).focus({ preventScroll: true });
+    previousFocus = null;
   }
 
   function openDetail(id) {
@@ -161,7 +172,7 @@
 
   function defaultDescription(g, d) {
     if (d && d.error) return 'We could not load the store description for this game right now, but you can still launch it from here.';
-    if (g.custom) return 'A custom game you added to EyadVault. It launches directly from here.';
+    if (g.custom) return 'A custom game you added to Riftline. It launches directly from here.';
     return 'No description is available for this game yet. You can still launch it from here.';
   }
 
@@ -231,7 +242,7 @@
         + `<span class="version-check">${svg('check')}</span></button>`;
     }).join('');
     return '<div class="version-picker" role="group" aria-label="Game version">'
-      + `<div class="version-label"><h3>${variants.length} versions</h3><span>Choose which copy EyadVault plays, installs and tracks.</span></div>`
+      + `<div class="version-label"><h3>${variants.length} versions</h3><span>Choose which copy Riftline plays, installs and tracks.</span></div>`
       + `<div class="version-opts">${opts}</div>`
       + '<div class="version-hint">You can switch any time - your choice is remembered for this game.</div>'
       + '</div>';
@@ -345,8 +356,8 @@
       + '<div class="detail-personal">'
       + `<section class="glass-card detail-rating-box"><div class="card-head"><span class="card-label">Your rating</span><span class="card-value">${g.rating ? `${g.rating} / 5` : 'Not rated'}</span></div>${GV.ratingStarsHTML(g, true)}</section>`
       + `<section class="glass-card detail-note-box"><div class="card-head"><span class="card-label">Journal</span><span class="card-hint">Stored privately on this PC</span></div>`
-      + `<textarea class="note-input" id="detail-note" data-note-key="${esc(key)}" rows="2" maxlength="4000" placeholder="A note, a goal, or something to remember...">${esc(noteVal)}</textarea>`
-      + `<div class="note-foot"><span class="note-status">${noteVal ? 'Saved note' : 'No note yet'}</span><button class="btn btn-glass btn-sm" type="button" data-action="save-note" data-key="${esc(key)}">${svg('note')}Save note</button></div></section>`
+      + `<textarea class="note-input" aria-label="Game journal" id="detail-note" data-note-key="${esc(key)}" rows="2" maxlength="4000" placeholder="A note, a goal, or something to remember...">${esc(noteVal)}</textarea>`
+      + `<div class="note-foot"><span class="note-status">${GV.noteStatus(g, noteVal)}</span><button class="btn btn-glass btn-sm" type="button" data-action="save-note" data-key="${esc(key)}">${svg('note')}Save note</button></div></section>`
       + '</div>'
       + `<section class="detail-shots"><div class="card-head"><span class="card-label">Screenshots</span></div><div id="detail-shots">${detailShotsInnerHTML(g)}</div></section>`
       + (path ? `<div class="detail-path">${svg('folder')}<span>${esc(path)}</span></div>` : '')
@@ -375,7 +386,7 @@
         + `<span class="acct-meta"><span class="acct-name">${esc(a.personaName)}</span><span class="acct-sub">${esc(sub)}</span></span>`
         + `<span class="acct-radio">${svg('check')}</span></button>`;
     }).join('');
-    return rows + '<div class="acct-note">EyadVault reads the Steam accounts already signed in on this PC. Pick the one whose owned games you want to browse and track.</div>';
+    return rows + '<div class="acct-note">Riftline reads the Steam accounts already signed in on this PC. Pick the one whose owned games you want to browse and track.</div>';
   }
 
   function syncAreaHtml() {
@@ -407,8 +418,9 @@
     const s = (GV.state && GV.state.settings) || {};
     const items = [
       { key: 'showUninstalled', title: 'Show games I own but have not installed', sub: 'Lists owned games that are not installed, including games found in this PC\'s library caches.', value: !(s.steam && s.steam.showUninstalled === false) },
-      { key: 'scanOnStartup', title: 'Rescan on startup', sub: 'Look for newly installed or removed games each time EyadVault opens.', value: s.scanOnStartup !== false },
-      { key: 'startWithWindows', title: 'Start with Windows', sub: 'Open EyadVault automatically when you sign in to your PC.', value: Boolean(s.startWithWindows) },
+      { key: 'matchTitles', title: 'Find artwork by game title', sub: 'Allow Steam Store searches for non-Steam titles during scans. Other artwork and sync requests are separate.', value: s.matchTitles !== false },
+      { key: 'scanOnStartup', title: 'Rescan on startup', sub: 'Look for newly installed or removed games each time Riftline opens.', value: s.scanOnStartup !== false },
+      { key: 'startWithWindows', title: 'Start with Windows', sub: 'Open Riftline automatically when you sign in to your PC.', value: Boolean(s.startWithWindows) },
     ];
     return items.map((it) => `<div class="toggle-row"><div><div class="tr-title">${esc(it.title)}</div><div class="tr-sub">${esc(it.sub)}</div></div>`
       + `<button class="switch${it.value ? ' on' : ''}" type="button" role="switch" aria-checked="${it.value ? 'true' : 'false'}" aria-label="${esc(it.title)}" data-action="toggle-setting" data-key="${it.key}"></button></div>`).join('');
@@ -432,7 +444,7 @@
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
       + '<div class="modal settings-modal glass-modal" role="dialog" aria-modal="true" aria-label="Settings and accounts" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="modal-head"><span class="modal-kicker">Preferences</span><h2>Settings &amp; accounts</h2><p>Manage accounts, sync your library and choose how EyadVault scans your PC.</p></div>'
+      + '<div class="modal-head"><span class="modal-kicker">Preferences</span><h2>Settings &amp; accounts</h2><p>Manage accounts, sync your library and choose how Riftline scans your PC.</p></div>'
       + '<div class="modal-scroll"><div class="settings-body">'
       + '<section class="set-section"><div class="sec-label"><span>Connected accounts</span><span>Detected on this PC</span></div><div class="card" id="set-accounts"></div></section>'
       + '<section class="set-section"><div class="sec-label"><span>Epic free games</span><span>Weekly auto-claim</span></div><div class="card" id="set-epic-free"></div></section>'
@@ -441,11 +453,11 @@
       + '<div class="key-row"><input class="input" id="api-key-input" type="password" placeholder="Paste your Steam Web API key" autocomplete="off" spellcheck="false">'
       + `<button class="btn btn-play btn-sm" type="button" data-action="save-key">${svg('key')}Save key</button></div>`
       + '<div id="set-sync-area"></div>'
-      + '<p class="hint">Without a key, EyadVault lists the Steam games found in this PC\'s library cache - installed or not. With a free <button class="link-btn" type="button" data-action="open-link" data-url="https://steamcommunity.com/dev/apikey">Steam Web API key</button> it can fetch every game the selected account owns, plus playtime; your Steam profile\'s game details must be public. The key is encrypted and stored only on this PC.</p>'
+      + '<p class="hint">Without a key, Riftline lists the Steam games found in this PC\'s library cache - installed or not. With a free <button class="link-btn" type="button" data-action="open-link" data-url="https://steamcommunity.com/dev/apikey">Steam Web API key</button> it can fetch every game the selected account owns, plus playtime; your Steam profile\'s game details must be public. The key is encrypted and stored only on this PC.</p>'
       + '</div></section>'
       + '<section class="set-section"><div class="sec-label"><span>Library preferences</span></div><div class="card" id="set-prefs"></div></section>'
       + '<div id="set-hidden-wrap" hidden></div>'
-      + `<div class="about-foot"><b>EyadVault</b> v${esc((GV.state && GV.state.version) || '1.0')} · Your games, one vault.<br>Games install, uninstall and launch the way they normally would. EyadVault never modifies your game files.</div>`
+      + `<div class="about-foot"><b>Riftline</b> v${esc((GV.state && GV.state.version) || '1.0')} · PC game library<br>Games install, uninstall and launch the way they normally would. Riftline never modifies your game files.</div>`
       + '</div></div></div></div>';
     updateSettingsModal();
   }
@@ -518,7 +530,7 @@
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
       + '<div class="modal add-modal glass-modal" role="dialog" aria-modal="true" aria-label="Add a game" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="modal-head add-head"><span class="modal-kicker">Your library</span><h2>Add a game</h2><p>Point EyadVault at any .exe or shortcut. It will sit in your vault next to everything else.</p></div>'
+      + '<div class="modal-head add-head"><span class="modal-kicker">Your library</span><h2>Add a game</h2><p>Point Riftline at any .exe or shortcut. It will sit in your library next to everything else.</p></div>'
       + '<div class="add-body">'
       + `<div class="dropzone${a.path ? ' has-file' : ''}" id="dropzone" role="button" tabindex="0" data-action="pick-exe" aria-label="Choose a game file">${dropInner}</div>`
       + `<div class="form-row"><label class="field-label" for="add-title">Game name</label><input class="input" id="add-title" type="text" maxlength="80" placeholder="e.g. Halo: Campaign Evolved" value="${esc(a.title)}" autocomplete="off" spellcheck="false"></div>`
@@ -526,7 +538,7 @@
       + `<div class="form-error" id="add-error"${a.error ? '' : ' hidden'}>${svg('alert')}<span>${esc(a.error || '')}</span></div>`
       + '<div class="modal-foot">'
       + '<button class="btn btn-ghost" type="button" data-action="close-modal">Cancel</button>'
-      + `<button class="btn btn-play" type="button" data-action="add-submit" id="add-submit"${a.path && (a.title || '').trim() ? '' : ' disabled'}>${svg('plus')}Add to vault</button>`
+      + `<button class="btn btn-play" type="button" data-action="add-submit" id="add-submit"${a.path && (a.title || '').trim() ? '' : ' disabled'}>${svg('plus')}Add to library</button>`
       + '</div></div></div></div>';
     bindAddInputs();
   }
@@ -663,6 +675,7 @@
       case 'view-grid':
       case 'view-list':
         ui.view = run.slice('view-'.length);
+        GV.saveLayout();
         if (GV.renderTopbarState) GV.renderTopbarState();
         if (GV.renderContent) GV.renderContent();
         break;
@@ -711,7 +724,7 @@
   }
 
   function recentRowsHTML(list) {
-    if (!list.length) return '<div class="stats-empty">Nothing played yet through EyadVault. Your launches will show up here.</div>';
+    if (!list.length) return '<div class="stats-empty">Nothing played yet through Riftline. Your launches will show up here.</div>';
     return `<div class="recent-list">${list.map((g) => `<button class="recent-item" type="button" data-action="detail" data-id="${esc(g.id)}">`
       + `<span class="recent-item-title">${esc(g.title)}</span>`
       + `<span class="recent-item-sub">${g.launches ? `${g.launches} ${plural(g.launches, 'launch', 'launches')}` : 'Played'}${g.playtimeMinutes ? ` · ${fmtPlaytime(g.playtimeMinutes)} total` : ''}</span>`
@@ -741,7 +754,7 @@
     }
     const topGenres = [...topGenreCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
     const cards = [
-      ['Games in vault', String(base.length), `${installed.length} installed · ${waiting.length} waiting`],
+      ['Games in library', String(base.length), `${installed.length} installed · ${waiting.length} waiting`],
       ['Total playtime', fmtTotalPlaytime(totalPlay), `${launchCount} ${plural(launchCount, 'launch', 'launches')} logged here`],
       ['Installed size', totalSize ? fmtBytes(totalSize) : '0 B', `${installed.length} ${plural(installed.length, 'game')} on disk`],
       ['Favorites', String(favCount), noteCount ? `${noteCount} ${plural(noteCount, 'journal note')}` : 'Heart games to pin them'],
@@ -751,7 +764,7 @@
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
       + '<div class="modal stats-modal glass-modal" role="dialog" aria-modal="true" aria-label="Library insights" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="modal-head"><span class="modal-kicker">Your vault at a glance</span><h2>Library insights</h2><p>Playtime, storage and activity across your unified library.</p></div>'
+      + '<div class="modal-head"><span class="modal-kicker">Your library at a glance</span><h2>Library insights</h2><p>Playtime, storage and activity across your unified library.</p></div>'
       + '<div class="modal-scroll"><div class="stats-body">'
       + `<div class="stats-cards">${cards.map(([label, value, sub]) => `<div class="glass-card stat-card"><span class="stat-card-label">${esc(label)}</span><span class="stat-card-value">${esc(value)}</span><span class="stat-card-sub">${esc(sub)}</span></div>`).join('')}</div>`
       + '<div class="stats-grid">'
@@ -826,7 +839,7 @@
     const busy = Boolean(ef.busy);
     let html = '';
     if (!ef.connected) {
-      html += `<div class="status-line">${svg('sparkles')}<span>Connect Epic Games to claim the free games Epic gives away each week. EyadVault uses the Epic Games Launcher sign-in on this PC.</span></div>`
+      html += `<div class="status-line">${svg('sparkles')}<span>Connect Epic Games to claim the free games Epic gives away each week. Riftline uses the Epic Games Launcher sign-in on this PC.</span></div>`
         + `<div class="key-actions"><button class="btn btn-play btn-sm" type="button" data-action="epic-connect"${busy ? ' disabled' : ''}>${svg('sparkles')}${busy ? 'Connecting...' : 'Connect Epic account'}</button></div>`;
     } else {
       const checked = ef.lastChecked ? `Last checked ${timeAgo(ef.lastChecked)}` : 'Not checked yet';
@@ -855,7 +868,7 @@
       body = '<div class="free-connect glass-card">'
         + `<div class="empty-orb">${svg('sparkles')}</div>`
         + '<h3 class="empty-title">Connect Epic Games</h3>'
-        + '<p class="empty-text">Claim the games Epic gives away each week. EyadVault uses the Epic Games Launcher sign-in already on this PC and never sees your password.</p>'
+        + '<p class="empty-text">Claim the games Epic gives away each week. Riftline uses the Epic Games Launcher sign-in already on this PC and never sees your password.</p>'
         + `<button class="btn btn-play" type="button" data-action="epic-connect"${busy ? ' disabled' : ''}>${svg('sparkles')}${busy ? 'Connecting...' : 'Connect Epic account'}</button>`
         + '<div class="hint">Open Epic Games Launcher once and sign in, then connect here. Your Epic session is encrypted and stored only on this PC.</div>'
         + (ef.lastError ? `<div class="status-line err">${svg('alert')}<span>${esc(ef.lastError)}</span></div>` : '')
@@ -877,7 +890,7 @@
         + `<button class="btn btn-play btn-sm" type="button" data-action="epic-claim-all"${busy || claimable === 0 ? ' disabled' : ''}>${svg('sparkles')}Claim all${claimable ? ` (${claimable})` : ''}</button>`
         + '</div></div>'
         + `<div class="glass-card free-toggle-card"><div class="toggle-row"><div><div class="tr-title">Claim free games automatically</div>`
-        + '<div class="tr-sub">EyadVault checks Epic Games Store free games at startup and periodically, and claims the ones you do not own yet. Some offers may still ask you to finish in the store.</div></div>'
+        + '<div class="tr-sub">Riftline checks Epic Games Store free games at startup and periodically, and claims the ones you do not own yet. Some offers may still ask you to finish in the store.</div></div>'
         + `<button class="switch${ef.autoClaim ? ' on' : ''}" type="button" role="switch" aria-checked="${ef.autoClaim ? 'true' : 'false'}" aria-label="Claim free games automatically" data-action="epic-toggle-auto"${busy ? ' disabled' : ''}></button></div></div>`
         + (busy ? `<div class="status-line"><span class="spinner sm"></span><span>Working with Epic Games...</span></div>` : '')
         + (ef.lastError ? `<div class="status-line err">${svg('alert')}<span>${esc(ef.lastError)}</span></div>` : '')
@@ -890,7 +903,7 @@
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
       + '<div class="modal epic-free-modal glass-modal" role="dialog" aria-modal="true" aria-label="Epic free games" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
-      + '<div class="modal-head"><span class="modal-kicker">Epic Games Store</span><h2>Free games</h2><p>Claim the games Epic gives away each week, or let EyadVault claim them for you automatically.</p></div>'
+      + '<div class="modal-head"><span class="modal-kicker">Epic Games Store</span><h2>Free games</h2><p>Claim the games Epic gives away each week, or let Riftline claim them for you automatically.</p></div>'
       + `<div class="modal-scroll"><div class="epic-free-body">${body}</div></div>`
       + '</div></div>';
   }
@@ -1024,7 +1037,7 @@
         + '</div>';
     } else {
       const parts = [];
-      if (sum.percent != null) parts.push(`${sum.percent}% overall`);
+      if (sum.percent != null) parts.push(`${sum.percent}% ${sum.partial ? "of known sizes" : "overall"}`);
       if (sum.etaSeconds) parts.push(fmtEta(sum.etaSeconds));
       if (sum.paused) parts.push(`${sum.paused} paused`);
       if (sum.waiting) parts.push(`${sum.waiting} waiting`);
@@ -1034,7 +1047,7 @@
     if (completed.length) {
       body += `<div class="install-done-head card-label">Just finished</div>${completed.slice().reverse().map(installDoneHTML).join('')}`;
     }
-    body += '<div class="hint installs-hint">Progress is read from each launcher\'s own install state. EyadVault only tracks it and never modifies your game files.</div>';
+    body += '<div class="hint installs-hint">Progress is read from each launcher\'s own install state. Riftline only tracks it and never modifies your game files.</div>';
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
       + '<div class="modal installs-modal glass-modal" role="dialog" aria-modal="true" aria-label="Installing games" tabindex="-1">'
       + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`

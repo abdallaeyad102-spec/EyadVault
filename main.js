@@ -15,13 +15,19 @@ const epicfree = require('./lib/epicfree');
 const epiclocal = require('./lib/epiclocal');
 const installs = require('./lib/installs');
 
-const APP_NAME = 'EyadVault';
+const APP_NAME = 'Riftline';
 const APP_VERSION = require('./package.json').version;
 const SMOKE_SHOT = process.env.GV_SHOT || '';
 const SMOKE_ACTION = process.env.GV_SMOKE_ACTION || '';
 const SMOKE_MODE = Boolean(SMOKE_SHOT || SMOKE_ACTION);
 
 app.setName(APP_NAME);
+// Preserve the original profile and singleton lock across the display-name change.
+const profile = SMOKE_MODE && process.env.GV_SMOKE_PROFILE
+  ? path.resolve(process.env.GV_SMOKE_PROFILE)
+  : path.join(app.getPath('appData'), 'EyadVault');
+fs.mkdirSync(profile, { recursive: true });
+app.setPath('userData', profile);
 if (process.platform === 'win32') app.setAppUserModelId('com.eyadvault.app');
 
 protocol.registerSchemesAsPrivileged([
@@ -83,13 +89,14 @@ const DEFAULT_STORE = () => ({
   steamOwnedCache: null,
   lastSyncError: '',
   scanOnStartup: true,
+  matchTitles: true,
   startWithWindows: false,
   preferredVersions: {},
   ratings: {},
   notes: {},
   installJobs: [],
   epicFree: {
-    autoClaim: true,
+    autoClaim: false,
     refreshTokenEnc: '',
     accountId: '',
     displayName: '',
@@ -144,8 +151,10 @@ function saveStore() {
     const tmp = STORE_PATH + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
     fs.renameSync(tmp, STORE_PATH);
+    return true;
   } catch (err) {
     console.warn('[store] save failed:', err && err.message);
+    return false;
   }
 }
 
@@ -156,7 +165,7 @@ function encryptSecret(plain) {
       return 'enc:' + safeStorage.encryptString(plain).toString('base64');
     }
   } catch { /* fall through */ }
-  return 'plain:' + Buffer.from(plain, 'utf8').toString('base64');
+  throw new Error('Windows encryption is unavailable. No new credentials were stored.');
 }
 
 function decryptSecret(stored) {
@@ -179,6 +188,7 @@ function sanitizeSettings() {
     customGames: store.customGames,
     playHistory: store.playHistory,
     scanOnStartup: store.scanOnStartup,
+    matchTitles: store.matchTitles !== false,
     startWithWindows: store.startWithWindows,
     preferredVersions: store.preferredVersions || {},
     ratings: store.ratings || {},
@@ -1234,11 +1244,13 @@ async function syncSteamOwned({ force = true } = {}) {
 
 function afterScanTasks(raw, { backgroundSync = true } = {}) {
   // Store search for cover art of non-Steam games
-  meta.enrichLibraryMeta(raw.games, META_CACHE_PATH)
-    .then(async (changed) => {
-      if (changed > 0 && rawScan === raw) await refreshAfterStoreChange();
-    })
-    .catch(() => {});
+  if (store.matchTitles) {
+    meta.enrichLibraryMeta(raw.games, META_CACHE_PATH, () => store.matchTitles && rawScan === raw)
+      .then(async (changed) => {
+        if (changed > 0 && rawScan === raw) await refreshAfterStoreChange();
+      })
+      .catch(() => {});
+  }
 
   refreshSteamProfiles(raw)
     .then(async (changed) => {
@@ -1400,14 +1412,26 @@ function registerCoverProtocol() {
 
       // Newer Steam releases (2025+) moved artwork to hashed store asset URLs that
       // appdetails exposes; use those for wide art / heroes (and as a fallback for art).
-      let extra = [];
-      if ((kind === 'hero' || kind === 'art') && game.steamAppId) {
-        try { extra = await meta.extraArtCandidates(game.steamAppId, kind); } catch { extra = []; }
+      // Try the local cache and existing hero URL before fetching store metadata.
+      const tryImages = async (urls) => {
+        for (const url of urls) {
+          const image = await fetchImage(url);
+          if (image) return imageResponse(image);
+        }
+        return null;
+      };
+      if (kind !== 'art') {
+        const response = await tryImages(candidates);
+        if (response) return response;
       }
-      const ordered = kind === 'art' ? [...extra, ...candidates] : [...candidates, ...extra];
-      for (const candidate of ordered) {
-        const image = await fetchImage(candidate);
-        if (image) return imageResponse(image);
+      if ((kind === 'hero' || kind === 'art') && game.steamAppId) {
+        const extra = await meta.extraArtCandidates(game.steamAppId, kind).catch(() => []);
+        const response = await tryImages(extra);
+        if (response) return response;
+      }
+      if (kind === 'art') {
+        const response = await tryImages(candidates);
+        if (response) return response;
       }
       return new Response('', { status: 404 });
     } catch {
@@ -1470,12 +1494,12 @@ async function launchGame(id) {
       if (!game.installed) {
         const active = activeInstallForGame(game);
         if (active) {
-          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in Riftline.`, installKey: active.key || active.gameId };
         }
         await shell.openExternal(`steam://install/${launch.appId}`);
         const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in Riftline.`, installOnly: true, installKey };
       }
       await shell.openExternal(`steam://rungameid/${launch.appId}`);
       message = `Launching ${game.title}…`;
@@ -1483,13 +1507,13 @@ async function launchGame(id) {
       if (!game.installed) {
         const active = activeInstallForGame(game);
         if (active) {
-          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in Riftline.`, installKey: active.key || active.gameId };
         }
         const url = game.installUrl || launch.installUrl || launch.url;
         await shell.openExternal(url);
         const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in Riftline.`, installOnly: true, installKey };
       }
       try {
         await shell.openExternal(launch.url);
@@ -1558,7 +1582,7 @@ async function launchGame(id) {
 
 function queueRefresh(delayMs = 8000) {
   // Steam installs/uninstalls run asynchronously in the background; refresh the
-  // library soon after, and again when the user comes back to the EyadVault window.
+  // library soon after, and again when the user comes back to the Riftline window.
   pendingRefreshAt = Date.now();
   if (rescanTimer) clearTimeout(rescanTimer);
   rescanTimer = setTimeout(() => {
@@ -1574,7 +1598,7 @@ async function installGame(id) {
   if (game.installed) return { ok: false, error: `${game.title} is already installed.` };
   const active = activeInstallForGame(game);
   if (active) {
-    return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+    return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in Riftline.`, installKey: active.key || active.gameId };
   }
   try {
     if (game.launch && game.launch.type === 'steam' && (game.steamAppId || game.launch.appId)) {
@@ -1582,7 +1606,7 @@ async function installGame(id) {
       await shell.openExternal(`steam://install/${appId}`);
       const installKey = trackInstallJob(game);
       queueRefresh(9000);
-      return { ok: true, message: `Opening Steam to install ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
+      return { ok: true, message: `Opening Steam to install ${game.title}… Progress will show in Riftline.`, installOnly: true, installKey };
     }
     if (game.launch && game.launch.type === 'epic') {
       const url = game.installUrl || game.launch.installUrl || (game.launch.installOnly ? game.launch.url : '');
@@ -1590,7 +1614,7 @@ async function installGame(id) {
         await shell.openExternal(url);
         const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in Riftline.`, installOnly: true, installKey };
       }
     }
     return { ok: false, error: 'This game can only be installed from its own launcher.' };
@@ -1690,7 +1714,7 @@ async function uninstallGame(id) {
     }
     return {
       ok: false,
-      error: `EyadVault couldn't find an uninstaller for ${game.title}. Uninstall it from its launcher or from Windows Settings → Apps → Installed apps.`,
+      error: `Riftline couldn't find an uninstaller for ${game.title}. Uninstall it from its launcher or from Windows Settings → Apps → Installed apps.`,
     };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
@@ -1819,6 +1843,10 @@ async function setGroupIds(field, ids, value) {
 async function setGroupMeta(key, patch = {}) {
   const k = String(key || '').trim().toLowerCase().slice(0, 240);
   if (!k) return { ok: false, error: 'No game selected.' };
+  const prevNotes = store.notes;
+  const prevRatings = store.ratings;
+  store.notes = { ...prevNotes };
+  store.ratings = { ...prevRatings };
   if ('rating' in patch) {
     const raw = Number(patch.rating);
     if (!Number.isFinite(raw) || raw <= 0) {
@@ -1836,7 +1864,11 @@ async function setGroupMeta(key, patch = {}) {
     if (note.trim()) store.notes[k] = note;
     else delete store.notes[k];
   }
-  saveStore();
+  if (!saveStore()) {
+    store.notes = prevNotes;
+    store.ratings = prevRatings;
+    return { ok: false, error: 'Could not save changes. Check your disk space and try again.' };
+  }
   broadcastState();
   return { ok: true, state: getState() };
 }
@@ -1844,6 +1876,7 @@ async function setGroupMeta(key, patch = {}) {
 async function saveSettingsPatch(patch = {}) {
   let needsRefresh = false;
   let triggerSync = false;
+  const previous = { ...store, steam: { ...store.steam } };
 
   if ('steamId' in patch) {
     const v = String(patch.steamId || '').trim();
@@ -1859,7 +1892,8 @@ async function saveSettingsPatch(patch = {}) {
   if ('steamApiKey' in patch) {
     const key = String(patch.steamApiKey || '').trim();
     if (key) {
-      store.steam.apiKeyEnc = encryptSecret(key);
+      try { store.steam.apiKeyEnc = encryptSecret(key); }
+      catch (err) { store = previous; return { ok: false, error: err.message }; }
       store.lastSyncError = '';
       triggerSync = true;
     }
@@ -1870,13 +1904,20 @@ async function saveSettingsPatch(patch = {}) {
     store.lastSyncError = '';
     needsRefresh = true;
   }
-  if ('showUninstalled' in patch) store.steam.showUninstalled = Boolean(patch.showUninstalled);
+  if ('showUninstalled' in patch) {
+    store.steam.showUninstalled = Boolean(patch.showUninstalled);
+    needsRefresh = true;
+  }
+  if ('matchTitles' in patch) store.matchTitles = Boolean(patch.matchTitles);
   if ('scanOnStartup' in patch) store.scanOnStartup = Boolean(patch.scanOnStartup);
   if ('startWithWindows' in patch) {
     store.startWithWindows = Boolean(patch.startWithWindows);
-    applyAutoStart(store.startWithWindows);
   }
-  saveStore();
+  if (!saveStore()) {
+    store = previous;
+    return { ok: false, error: 'Could not save settings. Check your disk space and try again.' };
+  }
+  if ('startWithWindows' in patch) applyAutoStart(store.startWithWindows);
   if (needsRefresh) await refreshAfterStoreChange(); else broadcastState();
   if (triggerSync && getSteamApiKey() && effectiveSteamId()) {
     syncSteamOwned({ force: true }).catch(() => {});
@@ -1923,7 +1964,7 @@ function registerIpc() {
   ipcMain.handle('gv:pick-exe', async () => {
     if (!mainWindow) return { ok: false };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Add a game to EyadVault',
+      title: 'Add a game to Riftline',
       buttonLabel: 'Choose game',
       properties: ['openFile'],
       filters: [
@@ -2032,11 +2073,11 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     show: false,
-    backgroundColor: '#040810',
+    backgroundColor: '#101113',
     title: APP_NAME,
     icon: path.join(__dirname, 'build', 'icon.ico'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#040810', symbolColor: '#a9b9ca', height: 46 },
+    titleBarOverlay: { color: '#101113', symbolColor: '#c5c6c8', height: 54 },
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -2045,17 +2086,18 @@ function createWindow() {
       sandbox: true,
       spellcheck: false,
       backgroundThrottling: false,
+      offscreen: SMOKE_MODE,
     },
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
+    if (!SMOKE_MODE) mainWindow.show();
   });
 
   mainWindow.on('page-title-updated', (e) => e.preventDefault());
 
   // After an install/uninstall through Steam, refresh once the user returns to
-  // EyadVault (the launcher installs asynchronously while the user is away).
+  // Riftline (the launcher installs asynchronously while the user is away).
   mainWindow.on('focus', () => {
     if (SMOKE_MODE || !pendingRefreshAt || scanPromise) return;
     if (Date.now() - pendingRefreshAt < 2500) return;
@@ -2104,6 +2146,14 @@ if (!gotLock) {
     Menu.setApplicationMenu(null);
     initPaths();
     loadStore();
+    // Upgrade legacy values in place only when Windows can encrypt them.
+    for (const [owner, field] of [[store.steam, 'apiKeyEnc'], [store.epicFree, 'refreshTokenEnc']]) {
+      if (typeof owner[field] !== 'string' || !owner[field].startsWith('plain:')) continue;
+      try {
+        const value = decryptSecret(owner[field]);
+        if (value) { owner[field] = encryptSecret(value); saveStore(); }
+      } catch { /* Retain the old value and retry on next startup. */ }
+    }
     registerCoverProtocol();
     registerIpc();
 
@@ -2126,7 +2176,7 @@ if (!gotLock) {
       session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     } catch { /* ignore */ }
 
-    if (store.startWithWindows) applyAutoStart(true);
+    if (!SMOKE_MODE && store.startWithWindows) applyAutoStart(true);
 
     startInstallPolling();
     createWindow();

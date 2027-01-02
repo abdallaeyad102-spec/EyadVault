@@ -1,4 +1,4 @@
-/* EyadVault renderer - sidebar, topbar state and library views. */
+/* Riftline renderer - sidebar, topbar state and library views. */
 (function () {
   'use strict';
 
@@ -6,7 +6,7 @@
   const {
     $, $$, svg, esc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, todayLabel, initials,
     firstLetter, plural, lcInfo, installLabel, visibleBase, filteredGames, pickHero, sortList,
-    filterLabel, hydrateImages, bindAvatars, NAV_ITEMS, imgSrc, ensureDetails, gameNote,
+    filterLabel, hydrateImages, bindAvatars, NAV_ITEMS, ensureDetails, gameNote,
     titleKey, mergedGameForKey, mergedGameForId,
     fmtEta, installItems, installForGame, installStatusLabel, installPercent, installEtaText,
     installSummary, installStatusSentence, installMetricsText,
@@ -31,7 +31,10 @@
   }
 
   function artFallbackHTML(g, lc, withTitle) {
-    const color = (lc || lcInfo(g.launcher)).color;
+    const palette = ['#da603e', '#609799', '#ae87b8', '#ba8a45', '#6285b7', '#6e956a', '#b95260'];
+    let n = 0;
+    for (const c of g.title) n = (n * 31 + c.codePointAt(0)) >>> 0;
+    const color = palette[n % palette.length];
     return `<span class="pf" style="--lc:${esc(color)}"><span class="pf-glow"></span>`
       + `<span class="pf-letter">${esc(firstLetter(g.title))}</span>`
       + (withTitle ? `<span class="pf-bottom"><span class="pf-title">${esc(g.title)}</span></span>` : '')
@@ -56,7 +59,7 @@
   function installProgressHTML(item, extraClass) {
     const pct = installPercent(item);
     const paused = item && item.status === 'paused';
-    return `<div class="install-progress${pct == null ? ' indeterminate' : ''}${paused ? ' paused' : ''}${extraClass ? ` ${extraClass}` : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${pct != null ? ` aria-valuenow="${pct}"` : ''}>`
+    return `<div class="install-progress${pct == null ? ' indeterminate' : ''}${paused ? ' paused' : ''}${extraClass ? ` ${extraClass}` : ''}" role="progressbar" aria-label="Installation progress" aria-valuemin="0" aria-valuemax="100"${pct != null ? ` aria-valuenow="${pct}"` : ''}>`
       + `<span style="width:${pct != null ? pct : 35}%"></span></div>`;
   }
   GV.installProgressHTML = installProgressHTML;
@@ -65,7 +68,7 @@
     if (!item) return '';
     const pct = installPercent(item);
     const status = installStatusLabel(item);
-    const sentence = installStatusSentence(item);
+    const sentence = item.status === 'downloading' ? '' : installStatusSentence(item);
     const metrics = installMetricsText(item);
     const paused = item.status === 'paused';
     return `<div class="install-mini" data-install-key="${esc(item.key || '')}">`
@@ -101,9 +104,11 @@
     if (items.length === 1) {
       detailBits.push(installStatusLabel(items[0]));
       if (pct != null) detailBits.push(`${pct}%`);
+      if (items[0].speedBps > 0) detailBits.push(GV.fmtSpeed(items[0].speedBps));
       if (eta) detailBits.push(eta);
     } else {
-      if (pct != null) detailBits.push(`${pct}% overall`);
+      if (pct != null) detailBits.push(`${pct}% ${sum.partial ? "of known sizes" : "overall"}`);
+      if (sum.totalBytes) detailBits.push((fmtBytes(sum.doneBytes) || '0 B') + ' / ' + fmtBytes(sum.totalBytes));
       if (eta) detailBits.push(eta);
       if (sum.paused) detailBits.push(`${sum.paused} paused`);
       if (sum.waiting) detailBits.push(`${sum.waiting} waiting`);
@@ -160,7 +165,7 @@
     } else {
       label = `${items.length} installing`;
       const parts = [];
-      if (sum.percent != null) parts.push(`${sum.percent}%`);
+      if (sum.percent != null) parts.push(`${sum.percent}%${sum.partial ? ' known' : ''}`);
       if (sum.etaSeconds) parts.push(fmtEta(sum.etaSeconds));
       detail = parts.join(' \u00B7 ') || `${sum.count} in progress`;
     }
@@ -174,47 +179,14 @@
   }
 
   /* ================================================================== */
-  /*  Ambient background                                                 */
-  /* ================================================================== */
-
-  let ambientId = '';
-  let ambientHasArt = true;
-
-  function updateAmbient(game) {
-    const wrap = $('#ambient');
-    const img = $('#ambient-img');
-    if (!wrap || !img) return;
-    if (!game || !game.id) {
-      ambientId = '';
-      wrap.classList.remove('has-art');
-      return;
-    }
-    const key = `${game.id}|${game.launcher || ''}`;
-    if (ambientId === key) return;
-    ambientId = key;
-    ambientHasArt = false;
-    wrap.classList.remove('has-art');
-    const attempt = (kind, fallbackKind) => {
-      img.onload = () => {
-        if (ambientId !== key) return;
-        ambientHasArt = true;
-        wrap.classList.add('has-art');
-      };
-      img.onerror = () => {
-        if (ambientId !== key) return;
-        if (fallbackKind) attempt(fallbackKind, null);
-        else wrap.classList.remove('has-art');
-      };
-      img.src = imgSrc(game.id, kind);
-    };
-    attempt('hero', 'art');
-  }
-  GV.updateAmbient = updateAmbient;
-  GV.ambientReady = () => !ambientId || !ambientHasArt || Boolean($('#ambient') && $('#ambient').classList.contains('has-art'));
-
-  /* ================================================================== */
   /*  Sidebar                                                            */
   /* ================================================================== */
+
+  function sidebarToolsHTML() {
+    const items = [['open-installs', 'download', 'Downloads'], ['open-stats', 'chart', 'Insights'], ['open-epic-free', 'gamepad', 'Free games']];
+    return '<div class="nav-label tools-label">Tools</div>' + items.map(([action, icon, text]) =>
+      `<button class="nav-item" data-action="${action}"><span class="nav-ico">${svg(icon)}</span>${text}</button>`).join('');
+  }
 
   function renderSidebar() {
     const el = $('#sidebar');
@@ -222,11 +194,7 @@
     const state = GV.state;
     const lib = state && state.library;
     const ui = GV.ui;
-    const version = (state && state.version) || '1.0';
-
-    const brand = `<div class="brand"><span class="brand-mark"><img src="assets/logo.png" alt=""></span>`
-      + `<span class="brand-text"><span class="brand-name">EyadVault</span><span class="brand-sub">Unified game library</span></span>`
-      + `<span class="brand-chip">v${esc(version)}</span></div>`;
+    const brand = `<div class="brand"><img src="assets/mark.svg" alt=""><span>Riftline</span></div>`;
 
     if (!lib) {
       el.innerHTML = brand
@@ -254,7 +222,7 @@
     const steam = (lib.accounts && lib.accounts.steam) || { accounts: [] };
     const accounts = steam.accounts || [];
     const activeAcct = accounts.find((a) => a.active) || accounts[0] || null;
-    const sub = `${base.length} ${plural(base.length, 'game')} in vault`;
+    const sub = `${base.length} ${plural(base.length, 'game')}`;
     let accountCard;
     if (activeAcct) {
       accountCard = `<button class="account-card" type="button" data-action="open-settings" title="Account &amp; settings">`
@@ -264,8 +232,8 @@
         + `<span class="account-chevron">${svg('chevronRight')}</span></button>`;
     } else {
       accountCard = `<button class="account-card" type="button" data-action="open-settings" title="Settings &amp; accounts">`
-        + avatarHTML('You', '')
-        + `<span class="account-meta"><span class="account-name">Your vault</span>`
+        + '<span class="avatar local-user">' + svg('gamepad') + '</span>'
+        + `<span class="account-meta"><span class="account-name">Your library</span>`
         + `<span class="account-sub"><span class="online-dot"></span><span>${esc(sub)}</span></span></span>`
         + `<span class="account-chevron">${svg('chevronRight')}</span></button>`;
     }
@@ -274,6 +242,7 @@
       + '<div class="side-scroll">'
       + '<div class="nav-label"><span>Library</span><span class="nav-total">' + counts.all + '</span></div>'
       + navHTML
+      + sidebarToolsHTML()
       + '</div>'
       + `<div class="side-foot"><button class="btn-add" type="button" data-action="open-add">${svg('plus')}<span>Add a game</span></button>${accountCard}</div>`;
     bindAvatars(el);
@@ -289,7 +258,9 @@
     if (sort && sort.value !== ui.sort) sort.value = ui.sort;
     const views = { focus: $('#view-focus'), grid: $('#view-grid'), list: $('#view-list') };
     Object.keys(views).forEach((key) => {
-      if (views[key]) views[key].classList.toggle('active', ui.view === key);
+      if (!views[key]) return;
+      views[key].classList.toggle('active', ui.view === key);
+      views[key].setAttribute('aria-pressed', String(ui.view === key));
     });
     const scanBtn = $('#btn-scan');
     if (scanBtn) {
@@ -388,7 +359,7 @@
     let text;
     if (d && d.error) text = 'We could not load the store description for this game right now, but you can still launch it from here.';
     else if (d && d.description) text = d.description;
-    else if (g.custom) text = 'A custom game you added to EyadVault. It launches directly from here.';
+    else if (g.custom) text = 'A custom game you added to Riftline. It launches directly from here.';
     else text = 'No description is available for this game yet. You can still launch it from here.';
     return String(text).split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
   }
@@ -417,7 +388,7 @@
       const last = g.lastPlayed
         ? `<div class="tl-item"><span class="tl-node"></span><div class="tl-date">${esc(todayLabel(g.lastPlayed))}</div><div class="tl-body"><b>Last played</b><span>${esc(fmtDateTime(g.lastPlayed))}</span></div></div>`
         : '';
-      return last + `<div class="timeline-empty"><span class="tl-dot"></span><div><b>No sessions logged yet</b><span>Launch this game from EyadVault and your play sessions will appear here.</span></div></div>`;
+      return last + `<div class="timeline-empty"><span class="tl-dot"></span><div><b>No sessions logged yet</b><span>Launch this game from Riftline and your play sessions will appear here.</span></div></div>`;
     }
     const rows = sessions.map((ts, idx) => `<div class="tl-item">`
       + `<span class="tl-node${idx === 0 ? ' latest' : ''}"></span>`
@@ -438,60 +409,17 @@
     const ui = GV.ui;
     let g = games.find((x) => x.groupKey === ui.focusKey) || null;
     if (!g) {
-      const hero = pickHero();
+      const hero = ui.search || ui.sort !== 'recent' || ui.filter !== 'all' ? null : pickHero();
       g = (hero && games.find((x) => x.groupKey === hero.groupKey)) || games[0] || null;
     }
     if (g) {
       ui.focusKey = g.groupKey;
       ensureDetails(g);
-      updateAmbient(g);
     }
     return g;
   }
 
-  function makeShelf(title, subtitle, pool, sortMode, limit, selected) {
-    const sorted = sortList(pool, sortMode);
-    let list = sorted.slice(0, limit);
-    if (selected) {
-      const idx = sorted.findIndex((g) => g.groupKey === selected.groupKey);
-      if (idx >= 0 && !list.some((g) => g.groupKey === selected.groupKey)) {
-        list = [sorted[idx], ...list.slice(0, Math.max(0, limit - 1))];
-      }
-    }
-    return list.length ? { title, subtitle, games: list } : null;
-  }
-
-  function buildShelves(games, selected) {
-    const ui = GV.ui;
-    const q = ui.search.trim();
-    const shelves = [];
-    if (q) {
-      const s = makeShelf('Matches', `${games.length} ${plural(games.length, 'result')}`, games, ui.sort, 24, selected);
-      if (s) shelves.push(s);
-      return shelves;
-    }
-    if (ui.filter !== 'all') {
-      const labels = {
-        installed: 'Installed',
-        favorites: 'Favorites',
-        recent: 'Recently played',
-        uninstalled: 'Ready to install',
-      };
-      const title = labels[ui.filter] || filterLabel(ui.filter);
-      const s = makeShelf(title, `${games.length} ${plural(games.length, 'game')}`, games, ui.sort, 24, selected);
-      if (s) shelves.push(s);
-    } else {
-      const add = (s) => { if (s) shelves.push(s); };
-      add(makeShelf('Jump back in', 'Pick up where you left off', games.filter((g) => g.lastPlayed), 'recent', 10, selected));
-      add(makeShelf('Installed', 'Ready to play now', games.filter((g) => g.installed), 'recent', 12, selected));
-      add(makeShelf('Favorites', 'Pinned by you', games.filter((g) => g.favorite), 'recent', 12, selected));
-      add(makeShelf('Ready to install', 'Owned, not on disk yet', games.filter((g) => !g.installed), 'name-asc', 12, selected));
-    }
-    if (selected && !shelves.some((s) => s.games.some((g) => g.groupKey === selected.groupKey))) {
-      shelves.unshift({ title: 'Selected', subtitle: 'In focus', games: [selected] });
-    }
-    return shelves;
-  }
+  GV.pageSize = () => window.innerWidth < 1240 ? 5 : window.innerWidth >= 1600 ? 8 : 6;
 
   function shelfCardHTML(g, active) {
     const lc = lcInfo(g.launcher);
@@ -506,13 +434,21 @@
       + '</button>';
   }
 
-  function shelvesHTML(shelves, selected) {
-    const html = shelves.map((s) => `<section class="shelf" aria-label="${esc(s.title)}">`
-      + `<div class="shelf-head"><h3>${esc(s.title)}</h3><span class="shelf-count">${s.games.length}</span>`
-      + `<span class="shelf-note">${esc(s.subtitle || '')}</span></div>`
-      + `<div class="shelf-row">${s.games.map((g) => shelfCardHTML(g, selected && g.groupKey === selected.groupKey)).join('')}</div>`
-      + '</section>').join('');
-    return `<aside class="focus-shelves" aria-label="Library shelves">${html}</aside>`;
+  function shelvesHTML(games, selected) {
+    const limit = GV.pageSize();
+    const start = Math.floor(games.indexOf(selected) / limit) * limit;
+    const end = Math.min(start + limit, games.length);
+    const title = GV.ui.search.trim() ? 'Search results' : filterLabel(GV.ui.filter);
+    const controls = games.length > limit
+      ? `<span class="shelf-range">${start + 1}–${end} of ${games.length}</span>
+        <button class="step" aria-label="Previous games" data-action="page-prev" ${start ? '' : 'disabled'}>${svg('arrowLeft')}</button>
+        <button class="step" aria-label="Next games" data-action="page-next" ${end < games.length ? '' : 'disabled'}>${svg('arrowRight')}</button>`
+      : '';
+    return `<section class="focus-shelves" aria-label="Game library">
+      <div class="shelf-head"><h3>${esc(title)}</h3><span class="shelf-count">${games.length}</span>
+        ${controls}<button class="see-grid" data-action="open-grid">View grid ${svg('grid')}</button></div>
+      <div class="shelf-row" style="--slots:${limit}">${games.slice(start, end).map(g => shelfCardHTML(g, g === selected)).join('')}</div>
+    </section>`;
   }
 
   function focusDetailsRowsHTML(g, d, loading) {
@@ -555,112 +491,78 @@
     if (!g || g.versionCount < 2) return '';
     return `<section class="glass-card side-card versions-side">`
       + `<div class="card-head"><span class="card-label">Versions</span><span class="count-chip">${g.versionCount}</span></div>`
-      + `<p class="side-copy">This game is in your library more than once. Pick which copy EyadVault plays, installs and tracks.</p>`
+      + `<p class="side-copy">This game is in your library more than once. Pick which copy Riftline plays, installs and tracks.</p>`
       + `<button class="btn btn-glass btn-sm" type="button" data-action="detail" data-id="${esc(g.id)}">${svg('layers')}Manage versions</button>`
       + '</section>';
-  }
-
-  function focusWorkspaceHTML(g) {
-    const lc = lcInfo(g.launcher);
-    const ui = GV.ui;
-    const d = ui.details[g.id];
-    const loading = Boolean(ui.detailLoading[g.id]);
-    const inst = installForGame(g);
-    const metaParts = [];
-    if (d && !d.error) {
-      if (Array.isArray(d.developers) && d.developers.length) metaParts.push(d.developers[0]);
-      if (Array.isArray(d.genres) && d.genres.length) metaParts.push(d.genres.slice(0, 2).join(' / '));
-      if (d.releaseDate) metaParts.push(d.releaseDate);
-    }
-    if (!metaParts.length) {
-      if (inst) metaParts.push(installEtaText(inst) || installStatusSentence(inst) || 'Installation in progress');
-      else metaParts.push(g.installed ? 'Installed and ready to play' : 'Owned and ready to install');
-    }
-    const key = gameKeyOf(g);
-    const noteVal = noteValueFor(g);
-    const statusPill = focusStatusPillHTML(g, inst);
-    const versionPill = g.versionCount > 1
-      ? `<button class="soft-pill pill-btn" type="button" data-action="detail" data-id="${esc(g.id)}">${svg('layers')}${g.versionCount} versions</button>`
-      : '';
-    const favoritePill = g.favorite ? `<span class="soft-pill hot">${svg('heartFill')}Favorite</span>` : '';
-    const tools = [
-      `<button class="round-btn${g.favorite ? ' on' : ''}" type="button" data-action="fav" data-id="${esc(g.id)}" title="${g.favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="Toggle favorite" aria-pressed="${g.favorite ? 'true' : 'false'}">${svg(g.favorite ? 'heartFill' : 'heart')}</button>`,
-      (g.installed || g.custom)
-        ? `<button class="round-btn" type="button" data-action="open-folder" data-id="${esc(g.id)}" title="Open game folder" aria-label="Open game folder">${svg('folder')}</button>`
-        : '',
-      `<button class="round-btn" type="button" data-action="detail" data-id="${esc(g.id)}" title="Open full details" aria-label="Open full details">${svg('info')}</button>`,
-      g.custom
-        ? `<button class="round-btn danger" type="button" data-action="remove-custom" data-id="${esc(g.id)}" title="Remove from EyadVault" aria-label="Remove custom game">${svg('trash')}</button>`
-        : `<button class="round-btn" type="button" data-action="hide-game" data-id="${esc(g.id)}" title="Hide from library" aria-label="Hide this game">${svg('eyeOff')}</button>`,
-    ].join('');
-
-    return `<section class="focus-workspace" aria-label="Selected game">`
-      + '<header class="workspace-head">'
-      + `<div class="workspace-kicker">${statusPill}${versionPill}${favoritePill}</div>`
-      + `<h1 class="workspace-title">${esc(g.title)}</h1>`
-      + `<p class="workspace-meta">${esc(metaParts.join(' · '))}</p>`
-      + '</header>'
-      + '<div class="workspace-grid">'
-      + '<div class="workspace-cover-col">'
-      + `<div class="focus-cover${g.installed || inst ? '' : ' is-uninstalled'}" style="--lc:${esc(lc.color)}">`
-      + `<img class="cover-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">`
-      + artFallbackHTML(g, lc, true)
-      + (g.versionCount > 1 ? `<span class="cover-badge">${svg('layers')}${g.versionCount}</span>` : '')
-      + '</div>'
-      + `<div class="focus-actions">`
-      + focusActionButtonHTML(g, inst)
-      + `<div class="focus-tools">${tools}</div></div>`
-      + (inst ? `<div class="focus-install-slot">${installMiniHTML(inst)}</div>` : '')
-      + `<section class="glass-card rating-card"><div class="card-head"><span class="card-label">Your rating</span><span class="card-value">${g.rating ? `${g.rating} / 5` : 'Not rated'}</span></div>`
-      + ratingStarsHTML(g, true)
-      + '</section>'
-      + '<section class="glass-card glance-card">'
-      + `<div class="glance-row"><span>Playtime</span><b>${g.playtimeMinutes ? esc(fmtPlaytime(g.playtimeMinutes)) : '-'}</b></div>`
-      + `<div class="glance-row"><span>Last played</span><b>${g.lastPlayed ? esc(timeAgo(g.lastPlayed)) : 'Never'}</b></div>`
-      + `<div class="glance-row"><span>Size on disk</span><b>${g.sizeBytes ? esc(fmtBytes(g.sizeBytes)) : '-'}</b></div>`
-      + '</section>'
-      + '</div>'
-      + '<div class="workspace-main">'
-      + `<section class="glass-card shots-panel"><div class="card-head"><span class="card-label">Screenshots</span>`
-      + `${d && Array.isArray(d.screenshots) && d.screenshots.length ? `<span class="card-hint">${d.screenshots.length}</span>` : ''}</div>${screenshotsHTML(g, d, loading)}</section>`
-      + `<section class="glass-card overview-panel"><div class="card-head"><span class="card-label">Overview</span></div>`
-      + `<div class="overview-text" id="focus-desc">${overviewHTML(g, d, loading)}</div></section>`
-      + `<section class="glass-card notes-panel"><div class="card-head"><span class="card-label">Journal</span><span class="card-hint">Stored privately on this PC</span></div>`
-      + `<textarea class="note-input" id="focus-note" data-note-key="${esc(key)}" rows="3" maxlength="4000" placeholder="A note, a goal, or something to remember...">${esc(noteVal)}</textarea>`
-      + `<div class="note-foot"><span class="note-status" id="focus-note-status">${noteVal ? 'Saved note' : 'No note yet'}</span>`
-      + `<button class="btn btn-glass btn-sm" type="button" data-action="save-note" data-key="${esc(key)}">${svg('note')}Save note</button></div></section>`
-      + `<section class="glass-card timeline-panel"><div class="card-head"><span class="card-label">Play timeline</span>`
-      + `<span class="card-hint">${g.launches ? `${g.launches} ${plural(g.launches, 'launch', 'launches')}` : ''}</span></div>`
-      + `<div class="timeline">${timelineHTML(g)}</div></section>`
-      + '</div></div></section>';
-  }
-
-  function focusSideHTML(g) {
-    const ui = GV.ui;
-    const d = ui.details[g.id];
-    const loading = Boolean(ui.detailLoading[g.id]);
-    return '<aside class="focus-side" aria-label="Game details">'
-      + `<section class="glass-card details-card"><div class="card-head"><span class="card-label">Details</span>${loading ? '<span class="spinner sm"></span>' : ''}</div>`
-      + `<div class="detail-facts">${focusDetailsRowsHTML(g, d, loading)}</div></section>`
-      + versionsSideHTML(g)
-      + '<section class="glass-card side-card tip-card">'
-      + `<div class="card-head"><span class="card-label">Shortcuts</span></div>`
-      + '<div class="shortcut-row"><kbd>Ctrl</kbd><kbd>K</kbd><span>Command palette</span></div>'
-      + '<div class="shortcut-row"><kbd>/</kbd><span>Search library</span></div>'
-      + '<div class="shortcut-row"><kbd>F5</kbd><span>Rescan library</span></div>'
-      + '</section></aside>';
   }
 
   function renderFocusView(games) {
     const g = selectFocusGame(games);
     if (!g) return '';
-    const shelves = buildShelves(games, g);
-    return `<div class="focus-view">${shelvesHTML(shelves, g)}${focusWorkspaceHTML(g)}${focusSideHTML(g)}</div>`;
+    const d = GV.ui.details[g.id];
+    const loading = Boolean(GV.ui.detailLoading[g.id]);
+    const inst = installForGame(g);
+    const key = esc(gameKeyOf(g));
+    const id = esc(g.id);
+    const note = noteValueFor(g);
+    const facts = [
+      g.playtimeMinutes && fmtPlaytime(g.playtimeMinutes) + ' played',
+      g.lastPlayed && 'Last played ' + timeAgo(g.lastPlayed),
+      g.sizeBytes && fmtBytes(g.sizeBytes),
+    ].filter(Boolean);
+    const more = g.versionCount > 1
+      ? `<button class="version-link" data-action="detail" data-id="${id}">${svg('layers')} ${g.versionCount} versions</button>` : '';
+    const shots = d && d.screenshots && d.screenshots.length
+      ? `<section class="shots-panel"><div class="card-head"><span class="card-label">Screenshots</span></div>${screenshotsHTML(g, d, loading)}</section>` : '';
+    const titleSize = g.title.length > 48 ? 'long' : g.title.length > 23 ? 'medium' : '';
+    return `<div class="focus-view">
+      <section class="focus-workspace" aria-label="Selected game">
+        <div class="feature-art" aria-hidden="true">
+          <span class="feature-type">${esc(firstLetter(g.title))}</span>
+          <img data-img="hero" data-id="${id}" alt="" draggable="false">
+        </div>
+        <div class="feature-copy">
+          <div class="workspace-kicker">${focusStatusPillHTML(g, inst)}${more}</div>
+          <h1 class="workspace-title ${titleSize}" title="${esc(g.title)}">${esc(g.title)}</h1>
+          ${facts.length ? `<p class="workspace-meta">${facts.map(x => `<span>${esc(x)}</span>`).join('')}</p>` : ''}
+          <div class="focus-actions">
+            ${focusActionButtonHTML(g, inst)}
+            <button class="hero-detail" data-action="detail" data-id="${id}">Details ${svg('arrowRight')}</button>
+            <button class="round-btn${g.favorite ? ' on' : ''}" data-action="fav" data-id="${id}" aria-pressed="${!!g.favorite}" aria-label="Toggle favorite" title="${g.favorite ? 'Remove from favorites' : 'Add to favorites'}">${svg(g.favorite ? 'heartFill' : 'heart')}</button>
+          </div>
+          ${inst ? `<div class="focus-install-slot">${installMiniHTML(inst)}</div>` : ''}
+        </div>
+      </section>
+      ${shelvesHTML(games, g)}
+      <div class="game-extras">
+        <section class="focus-side">
+          <div class="card-head"><span class="card-label">Game information</span></div>
+          <div class="detail-facts">${focusDetailsRowsHTML(g, d, loading)}</div>
+          ${versionsSideHTML(g)}
+        </section>
+        <div class="workspace-main">
+          <section class="overview-panel">
+            <div class="card-head"><span class="card-label">Overview</span></div>
+            <div class="overview-text" id="focus-desc">${overviewHTML(g, d, loading)}</div>
+          </section>
+          ${shots}
+          <section class="timeline-panel"><div class="card-head"><span class="card-label">Play timeline</span></div>
+            <div class="timeline">${timelineHTML(g)}</div></section>
+        </div>
+        <div class="journal-col">
+          <div class="card-head"><span class="card-label">Your rating</span>${ratingStarsHTML(g, true)}</div>
+          <section class="notes-panel"><div class="card-head"><span class="card-label">Journal</span><span class="card-hint">Saved on this PC</span></div>
+            <textarea class="note-input" aria-label="Game journal" id="focus-note" data-note-key="${key}" rows="4" maxlength="4000" placeholder="Where did you leave off?">${esc(note)}</textarea>
+            <div class="note-foot"><span class="note-status" id="focus-note-status">${GV.noteStatus(g, note)}</span>
+              <button class="btn btn-glass btn-sm" data-action="save-note" data-key="${key}" title="Save note (Ctrl+S)">Save note</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>`;
   }
 
-  /* ================================================================== */
-  /*  Grid + list views                                                  */
-  /* ================================================================== */
+  /* Grid and list views */
 
   function posterCardHTML(g) {
     const lc = lcInfo(g.launcher);
@@ -794,7 +696,7 @@
   function emptyVaultHTML() {
     return '<div class="content-inner">' + installStripHTML() + '<div class="empty-state">'
       + `<div class="empty-orb">${svg('library')}</div>`
-      + '<h2 class="empty-title">Your vault is waiting</h2>'
+      + '<h2 class="empty-title">Add your first game</h2>'
       + '<p class="empty-text">We could not find any games yet. Add a game or shortcut by hand, or rescan after installing something new. Games installed on this PC are detected automatically.</p>'
       + '<div class="empty-actions">'
       + `<button class="btn btn-play" type="button" data-action="open-add">${svg('plus')}Add a game</button>`
@@ -808,11 +710,11 @@
     const base = visibleBase();
     let icon = 'library';
     let title = 'Nothing here yet';
-    let text = 'Try another filter or add more games to your vault.';
+    let text = 'Try another filter or add more games to your library.';
     if (query) {
       icon = 'search';
       title = 'No games match your search';
-      text = `Nothing in your vault matches "${query}". Try a shorter name or a different spelling.`;
+      text = `Nothing in your library matches "${query}". Try a shorter name or a different spelling.`;
     } else if (ui.filter === 'favorites') {
       icon = 'heart';
       title = 'No favorites yet';
@@ -820,7 +722,7 @@
     } else if (ui.filter === 'recent') {
       icon = 'clock';
       title = 'Nothing played yet';
-      text = 'Games you launch through EyadVault will show up here.';
+      text = 'Games you launch through Riftline will show up here.';
     } else if (ui.filter === 'uninstalled') {
       icon = 'archive';
       title = 'Nothing waiting to be installed';
@@ -828,7 +730,7 @@
     } else if (ui.filter === 'installed') {
       icon = 'drive';
       title = 'No installed games found';
-      text = 'None of the games in your vault are installed right now. Check Not installed or rescan.';
+      text = 'None of the games in your library are installed right now. Check Not installed or rescan.';
     }
     const actions = [];
     if (query) actions.push(`<button class="btn btn-glass btn-sm" type="button" data-action="clear-search">${svg('x')}Clear search</button>`);
@@ -853,7 +755,6 @@
     const lib = state && state.library;
     if (!lib) {
       content.innerHTML = skeletonHTML();
-      updateAmbient(null);
       return;
     }
 
@@ -861,7 +762,6 @@
     const base = visibleBase();
     if (!base.length) {
       content.innerHTML = emptyVaultHTML();
-      updateAmbient(null);
       return;
     }
 
@@ -871,7 +771,6 @@
     if (ui.view === 'focus') {
       if (!games.length) {
         content.innerHTML = `<div class="content-inner">${installStripHTML()}${emptyFilterHTML(q)}</div>`;
-        updateAmbient(null);
         return;
       }
       content.innerHTML = `<div class="content-inner focus-inner">${installStripHTML()}${renderFocusView(games)}</div>`;
@@ -879,8 +778,6 @@
       return;
     }
 
-    const ambientGame = mergedGameForKey(ui.focusKey) || (games.length ? (pickHero() || games[0]) : null);
-    updateAmbient(ambientGame && games.some((g) => g.groupKey === ambientGame.groupKey) ? ambientGame : (games[0] || null));
 
     let body;
     if (!games.length) body = emptyFilterHTML(q);
@@ -993,7 +890,12 @@
         const actions = focus.querySelector('.focus-actions');
         if (actions) {
           const btn = actions.querySelector(':scope > .btn');
-          if (btn) btn.outerHTML = focusActionButtonHTML(sel, inst);
+          const markup = focusActionButtonHTML(sel, inst);
+          if (btn && (inst || btn.classList.contains("btn-installing"))) {
+            const focused = document.activeElement === btn;
+            if (btn.outerHTML !== markup) btn.outerHTML = markup;
+            if (focused) actions.querySelector('.btn').focus({ preventScroll: true });
+          }
           let slot = focus.querySelector('.focus-install-slot');
           if (inst) {
             if (!slot) {
@@ -1008,8 +910,6 @@
         }
         const facts = $('#content .focus-side .detail-facts');
         if (facts) facts.innerHTML = focusDetailsRowsHTML(sel, GV.ui.details[sel.id], Boolean(GV.ui.detailLoading[sel.id]));
-        const cover = focus.querySelector('.focus-cover');
-        if (cover) cover.classList.toggle('is-uninstalled', !sel.installed && !inst);
       }
     }
 
