@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld('eyadvault', {
   setEpicFreeAuto: (value) => ipcRenderer.invoke('gv:epic-free-set-auto', value),
   getDetails: (id) => ipcRenderer.invoke('gv:game-details', id),
   openExternal: (url) => ipcRenderer.invoke('gv:open-external', url),
+  checkUpdates: () => ipcRenderer.invoke('gv:check-updates'),
+  applyUpdate: () => ipcRenderer.invoke('gv:apply-update'),
+  onUpdate: (cb) => {
+    const listener = (_event, status) => cb(status);
+    ipcRenderer.on('gv:update-status', listener);
+    return () => ipcRenderer.removeListener('gv:update-status', listener);
+  },
   onState: (cb) => {
     const listener = (_event, state) => { try { cb(state); } catch (err) { console.error(err); } };
     ipcRenderer.on('gv:state', listener);

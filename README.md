@@ -11,8 +11,14 @@ One Windows library for the games you own across Steam, Epic, Xbox and other PC 
 Riftline 2.0 is the new name for EyadVault. It keeps the same Windows app ID and reads the same local profile, including your favorites, saved journal entries, ratings and preferred versions.
 
 - **Windows 10 or 11, x64.** The per-user installer is named `Riftline-Setup.exe`. Local builds are unsigned.
-- [GitHub releases](https://github.com/abdallaeyad102-spec/EyadVault/releases) may still show the previous EyadVault release. For the exact code on this branch, use the build instructions below.
+- [Download the latest release](https://github.com/abdallaeyad102-spec/EyadVault/releases/latest). For a ZIP installation, extract the whole Windows x64 archive into its own folder and run Riftline.exe.
 - Open Riftline to scan the launchers on this PC. Use **Add a game** to include a standalone executable or shortcut.
+
+## Updates
+
+Choose **Tools → Check for updates** in the sidebar. Starting with 2.0.1, Riftline also checks GitHub Releases shortly after launch and every six hours while open. The Windows installer edition downloads new stable versions in the background, verifies the release SHA-512, and installs when you close Riftline. Choose **Restart to update** to apply it sooner. Save any journal changes first.
+
+For the standalone ZIP, **Get latest ZIP** opens the release page when a newer version is available. Extract the new Windows ZIP into a fresh folder. Your library remains in the same Windows profile.
 
 ## Make the library yours
 
@@ -77,9 +83,11 @@ npm start
 
 Run `npm run dist` to build `..\riftline-dist\Riftline-Setup.exe` and `..\riftline-dist\win-unpacked\Riftline.exe`. Run `npm run scan` for a local scanner report. The report can contain account names and installation paths.
 
+For a release, publish the installer, its .blockmap, and latest.yml together under the matching stable version tag on GitHub. Include the Windows ZIP for standalone users. The build command creates local files only. Keep the installer name Riftline-Setup.exe so the updater recognizes it.
+
 ## Testing
 
-`npm test` runs offline fixtures for Epic offers, Steam and Epic install tracking, and the renderer’s library helpers.
+`npm test` runs offline fixtures for Epic offers, Steam and Epic install tracking, the renderer’s library helpers and the update flow.
 
 The Electron screenshot runner accepts `GV_SHOT` and `GV_SMOKE_ACTION`. Supported examples include `focus`, `grid`, `list`, `detail`, `settings`, `stats`, `palette`, `versions` and `installs`. Use `GV_SMOKE_INSTALL_FIXTURE=1` or `GV_SMOKE_EPIC_FREE_FIXTURE=1` for sample jobs or offers. The window renders offscreen. Set `GV_SMOKE_PROFILE` to a dedicated test directory to isolate profile writes. A profile without a cached library triggers a real launcher scan. For synthetic testing, provide a sample `library-cache.json` and set `scanOnStartup` to false in its `settings.json`.
 
@@ -94,11 +102,13 @@ lib/epiclocal.js        Epic local library discovery: library/catalog caches, pl
 lib/appinfo.js          Steam appcache/appinfo sharded (and legacy) binary VDF parser
 lib/meta.js             Steam store search for non-Steam art, appdetails enrichment + store text decoding
 lib/epicfree.js         Epic free-games discovery, ownership/price checks, quickPurchase claims and launcher sign-in bootstrap
+lib/updates.js          Windows app update checks, download progress and restart handling
 lib/installs.js         Read-only install/update progress reader for Steam manifests and Epic launcher logs, speed/ETA tracker
 lib/vdf.js              Small text VDF parser (loginusers.vdf, libraryfolders.vdf, appmanifest_*.acf)
 public/                 Renderer (vanilla JS, no framework): index.html, css (component styles and Riftline theme), js (core, views, modals, app, icons), fonts, assets
 build/                  logo.svg (source icon), logo.png (raster export) + generated icon.ico / icon.png used for the window, taskbar and installer
 tools/icon.js           Regenerates build/icon.* and public/assets/{logo,favicon}.png from build/logo.png (run with Electron)
+test/updates-test.js    Offline update checks and retry tests
 test/library-test.js    Offline search, grouping, journal and download summary checks
 test/scan-test.js       CLI scanner report (`npm run scan`)
 test/epicfree-test.js   Offline Epic free-games backend fixture checks (`npm test`)

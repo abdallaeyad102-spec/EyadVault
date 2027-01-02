@@ -1,7 +1,7 @@
 {
   "name": "riftline",
   "productName": "Riftline",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "All your games from Steam, Epic Games, Xbox and more in one library.",
   "main": "main.js",
   "author": "Eyad",
@@ -10,16 +10,24 @@
   "scripts": {
     "start": "electron .",
     "scan": "node test/scan-test.js",
-    "test": "node test/epicfree-test.js && node test/installs-test.js && node test/library-test.js",
-    "dist": "electron-builder --win nsis"
+    "test": "node test/epicfree-test.js && node test/installs-test.js && node test/library-test.js && node test/updates-test.js",
+    "dist": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
     "electron": "45.8.2",
     "electron-builder": "^26.18.0"
   },
-  "dependencies": {},
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
   "build": {
     "appId": "com.eyadvault.app",
+    "publish": {
+      "provider": "github",
+      "owner": "abdallaeyad102-spec",
+      "repo": "EyadVault",
+      "releaseType": "release"
+    },
     "productName": "Riftline",
     "electronVersion": "45.8.2",
     "directories": {
@@ -34,6 +42,12 @@
       "build/icon.ico",
       "build/icon.png",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "Riftline.ico"
+      }
     ],
     "asar": true,
     "compression": "maximum",
@@ -53,6 +67,7 @@
       "artifactName": "Riftline-Setup.${ext}"
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": true,
       "perMachine": false,
       "allowToChangeInstallationDirectory": false,

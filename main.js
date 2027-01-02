@@ -16,6 +16,7 @@ const epiclocal = require('./lib/epiclocal');
 const installs = require('./lib/installs');
 
 const APP_NAME = 'Riftline';
+const WINDOWS_APP_ID = 'com.eyadvault.app';
 const APP_VERSION = require('./package.json').version;
 const SMOKE_SHOT = process.env.GV_SHOT || '';
 const SMOKE_ACTION = process.env.GV_SMOKE_ACTION || '';
@@ -28,7 +29,7 @@ const profile = SMOKE_MODE && process.env.GV_SMOKE_PROFILE
   : path.join(app.getPath('appData'), 'EyadVault');
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
-if (process.platform === 'win32') app.setAppUserModelId('com.eyadvault.app');
+if (process.platform === 'win32') app.setAppUserModelId(WINDOWS_APP_ID);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1116,6 +1117,7 @@ function getState() {
     epicFree,
     installs: buildInstallsState(),
     version: APP_VERSION,
+    appUpdate: updates?.status() || { phase: 'idle' },
     packaged: app.isPackaged,
   };
 }
@@ -1942,7 +1944,28 @@ function applyAutoStart(enabled) {
 // IPC
 // ---------------------------------------------------------------------------
 
+let updates;
+function startAppUpdates() {
+  if (!app.isPackaged || SMOKE_MODE || process.platform !== 'win32') return;
+  const installed = isFileSync(path.join(path.dirname(process.execPath), 'Uninstall Riftline.exe'));
+  const { autoUpdater } = require('electron-updater');
+  updates = require('./lib/updates').createUpdates(autoUpdater, installed, status => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('gv:update-status', status);
+  });
+  setTimeout(updates.check, 8000).unref();
+  const periodic = setInterval(updates.check, 6 * 60 * 60 * 1000);
+  periodic.unref();
+  app.once('before-quit', () => clearInterval(periodic));
+}
+
 function registerIpc() {
+  ipcMain.handle('gv:check-updates', () => updates?.check() || { phase: 'development' });
+  ipcMain.handle('gv:apply-update', async () => {
+    if (updates?.status().phase === 'portable') {
+      return shell.openExternal('https://github.com/abdallaeyad102-spec/EyadVault/releases/latest');
+    }
+    updates?.restart();
+  });
   ipcMain.handle('gv:get-state', () => getState());
 
   ipcMain.handle('gv:scan', async (_e, opts = {}) => {
@@ -2067,6 +2090,11 @@ function registerIpc() {
 
 function createWindow() {
   const smokeQuery = SMOKE_MODE ? { smoke: SMOKE_ACTION || '1' } : undefined;
+  // Windows Explorer cannot resolve an icon inside Electron's app.asar.
+  const taskbarIcon = app.isPackaged
+    ? path.join(process.resourcesPath, 'Riftline.ico')
+    : path.join(__dirname, 'build', 'icon.ico');
+  const icon = isFileSync(taskbarIcon) ? taskbarIcon : path.join(__dirname, 'build', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -2075,7 +2103,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#101113',
     title: APP_NAME,
-    icon: path.join(__dirname, 'build', 'icon.ico'),
+    icon,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#101113', symbolColor: '#c5c6c8', height: 54 },
     autoHideMenuBar: true,
@@ -2089,6 +2117,16 @@ function createWindow() {
       offscreen: SMOKE_MODE,
     },
   });
+
+  if (process.platform === 'win32' && app.isPackaged) {
+    mainWindow.setAppDetails({
+      appId: WINDOWS_APP_ID,
+      appIconPath: isFileSync(taskbarIcon) ? taskbarIcon : process.execPath,
+      appIconIndex: 0,
+      relaunchCommand: '"' + process.execPath + '"',
+      relaunchDisplayName: APP_NAME,
+    });
+  }
 
   mainWindow.once('ready-to-show', () => {
     if (!SMOKE_MODE) mainWindow.show();
@@ -2179,6 +2217,7 @@ if (!gotLock) {
     if (!SMOKE_MODE && store.startWithWindows) applyAutoStart(true);
 
     startInstallPolling();
+    startAppUpdates();
     createWindow();
     scheduleEpicFreeJobs();
 

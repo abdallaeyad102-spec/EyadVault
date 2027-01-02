@@ -57,6 +57,9 @@
 .nav-total { display: none; }
 .tools-label { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 .nav-item { height: 41px; border-radius: 5px; gap: 12px; font-size: 13px; }
+#app-update.ready { color: var(--accent); }
+#app-update:disabled { cursor: progress; color: var(--text-3); }
+#app-update:disabled svg { animation: spin 1.6s linear infinite; }
 .nav-item.active { background: #28292d; box-shadow: none; border-color: transparent; }
 .nav-item.active::before { top: 7px; bottom: 7px; box-shadow: none; }
 .nav-item .count, .nav-item.active .count { background: none; font-size: 12px; padding: 0; text-align: right; }

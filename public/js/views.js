@@ -182,10 +182,30 @@
   /*  Sidebar                                                            */
   /* ================================================================== */
 
+  function updateButton() {
+    const status = GV.state?.appUpdate || {};
+    const labels = {
+      checking: 'Checking…',
+      downloading: 'Updating · ' + status.progress + '%',
+      ready: 'Restart to update',
+      installing: 'Restarting…',
+      portable: 'Get latest ZIP',
+      error: 'Retry update',
+    };
+    const button = $('#app-update');
+    if (!button) return;
+    button.disabled = ['checking', 'downloading', 'installing'].includes(status.phase);
+    button.classList.toggle('ready', ['ready', 'portable'].includes(status.phase));
+    button.querySelector('.nav-text').textContent = labels[status.phase] || 'Check for updates';
+    button.title = 'Riftline ' + GV.state.version + (status.version ? ' → ' + status.version : '');
+  }
+  GV.updateButton = updateButton;
+
   function sidebarToolsHTML() {
     const items = [['open-installs', 'download', 'Downloads'], ['open-stats', 'chart', 'Insights'], ['open-epic-free', 'gamepad', 'Free games']];
     return '<div class="nav-label tools-label">Tools</div>' + items.map(([action, icon, text]) =>
-      `<button class="nav-item" data-action="${action}"><span class="nav-ico">${svg(icon)}</span>${text}</button>`).join('');
+      `<button class="nav-item" data-action="${action}"><span class="nav-ico">${svg(icon)}</span>${text}</button>`).join('')
+      + `<button class="nav-item" id="app-update" data-action="app-update"><span class="nav-ico">${svg('refreshSmall')}</span><span class="nav-text" aria-live="polite">Check for updates</span></button>`;
   }
 
   function renderSidebar() {
@@ -245,6 +265,7 @@
       + sidebarToolsHTML()
       + '</div>'
       + `<div class="side-foot"><button class="btn-add" type="button" data-action="open-add">${svg('plus')}<span>Add a game</span></button>${accountCard}</div>`;
+    updateButton();
     bindAvatars(el);
   }
 

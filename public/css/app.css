@@ -611,6 +611,10 @@ body.ready .app { opacity: 1; }
   font-variant-numeric: tabular-nums;
 }
 
+/* A translucent cover must never reveal the placeholder underneath.
+   Downloads and library cards use opposite sibling orders. */
+:has(> img[data-img="cover"].is-loaded) > .pf { display: none; }
+
 .pf {
   position: absolute;
   inset: 0;

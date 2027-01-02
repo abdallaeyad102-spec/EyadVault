@@ -585,9 +585,39 @@
   /*  Action dispatcher                                                  */
   /* ================================================================== */
 
+  function showUpdate(status) {
+    const previous = GV.state.appUpdate?.phase;
+    GV.state.appUpdate = status;
+    GV.updateButton();
+    if (previous === status.phase) return;
+    if (status.phase === 'ready') toast('ok', 'Riftline ' + status.version + ' will install when you close the app.', { ttl: 6500 });
+    if (status.phase === 'portable') toast('info', 'Riftline ' + status.version + ' is available. Select Get latest ZIP to download it.');
+  }
+
+  async function handleUpdate() {
+    const phase = GV.state.appUpdate?.phase;
+    try {
+      if (phase === 'ready' || phase === 'portable') {
+        if (phase === 'ready' && Object.keys(ui.noteDrafts).some(key => GV.noteStatus(GV.mergedGameForKey(key), ui.noteDrafts[key]) === 'Unsaved changes')) {
+          if (!window.confirm('You have unsaved journal changes. Restart and discard them?')) return;
+        }
+        await API.applyUpdate();
+        return;
+      }
+      const result = await API.checkUpdates();
+      showUpdate(result);
+      if (result.phase === 'current') toast('ok', 'Riftline ' + GV.state.version + ' is up to date.');
+      if (result.phase === 'development') toast('info', 'Updates are available in Windows builds.');
+      if (result.phase === 'error') toast('err', 'Could not update Riftline. Check your connection and try again.');
+    } catch {
+      toast('err', 'Could not update Riftline. Try again later.');
+    }
+  }
+
   function handleAction(action, target) {
     const id = target.dataset.id || '';
     switch (action) {
+      case 'app-update': handleUpdate(); break;
       case 'page-prev': moveSelection(-1, true); break;
       case 'page-next': moveSelection(1, true); break;
       case 'open-grid': $('#view-grid').click(); break;
@@ -1134,6 +1164,7 @@
       return;
     }
     GV.state = s;
+    API.onUpdate?.(showUpdate);
     document.body.classList.add('ready');
     const boot = $('#boot');
     if (boot) boot.classList.add('hide');
