@@ -1,4 +1,4 @@
-/* EyadVault renderer - actions, event wiring, scanning and smoke-test hooks. */
+/* Riftline renderer - actions, event wiring, scanning and smoke-test hooks. */
 (function () {
   'use strict';
 
@@ -13,6 +13,10 @@
 
   function renderAll() {
     if (!GV.state) return;
+    const editor = document.activeElement;
+    const note = editor?.dataset.noteKey && { id: editor.id, key: editor.dataset.noteKey,
+      start: editor.selectionStart, end: editor.selectionEnd, top: editor.scrollTop };
+    const shelfFocused = editor?.classList.contains('shelf-card');
     GV.renderSidebar();
     GV.renderTopbarState();
     GV.renderContent();
@@ -25,6 +29,16 @@
       GV.renderModal();
     } else if (ui.modal === 'installs') {
       GV.renderModal();
+    }
+    if (note) {
+      const replacement = document.getElementById(note.id);
+      if (replacement && replacement.dataset.noteKey === note.key) {
+        replacement.focus({ preventScroll: true });
+        replacement.setSelectionRange(note.start, note.end);
+        replacement.scrollTop = note.top;
+      }
+    } else if (shelfFocused && !ui.modal) {
+      $('.shelf-card.active')?.focus({ preventScroll: true });
     }
   }
   GV.renderAll = renderAll;
@@ -59,7 +73,7 @@
       if (!game.installed && game.canInstall) {
         const res = await API.install(game.id);
         if (res && res.ok) {
-          toast('info', res.message || `Starting the installation of ${game.title}... Progress will show in EyadVault.`, { ttl: 5200 });
+          toast('info', res.message || `Starting the installation of ${game.title}... Progress will show in Riftline.`, { ttl: 5200 });
           if (res.installing && GV.openInstalls) GV.openInstalls();
         } else {
           toast('err', (res && res.error) || 'Could not start the installation.');
@@ -218,7 +232,7 @@
       const res = await API.removeCustom(id);
       if (res && res.state) setState(res.state);
       GV.closeModal();
-      toast('ok', 'Removed from EyadVault. Your game files were not touched.');
+      toast('ok', 'Removed from Riftline. Your game files were not touched.');
     } catch (err) {
       toast('err', 'Could not remove that game.');
     }
@@ -258,7 +272,7 @@
       const res = await API.setGroupMeta(key, { note: value });
       if (!res || !res.ok) { toast('err', (res && res.error) || 'Could not save your note.'); return; }
       const stored = res.state && res.state.settings && res.state.settings.notes ? (res.state.settings.notes[key] || '') : String(value || '');
-      ui.noteDrafts[key] = stored;
+      if (ui.noteDrafts[key] === value) delete ui.noteDrafts[key];
       if (res.state) setState(res.state);
       toast('ok', stored.trim() ? 'Note saved.' : 'Note cleared.', { ttl: 2200 });
     } catch (err) {
@@ -348,7 +362,7 @@
     try {
       const res = await API.setEpicFreeAuto(!current);
       if (res && res.state) setState(res.state);
-      toast('info', !current ? 'EyadVault will claim Epic free games automatically.' : 'Automatic Epic free game claims are off.');
+      toast('info', !current ? 'Riftline will claim Epic free games automatically.' : 'Automatic Epic free game claims are off.');
     } catch (err) {
       toast('err', 'Could not save that setting.');
     }
@@ -359,9 +373,18 @@
     if (!g) return;
     ui.focusKey = g.groupKey;
     GV.ensureDetails(g);
-    if (GV.updateAmbient) GV.updateAmbient(g);
     scrollTop();
     GV.renderContent();
+    $('.shelf-card.active')?.focus({ preventScroll: true });
+  }
+
+  function moveSelection(direction, page = false) {
+    const games = filteredGames();
+    const current = games.findIndex(g => g.groupKey === ui.focusKey);
+    if (current < 0) return;
+    const size = GV.pageSize();
+    const idx = page ? (Math.floor(current / size) + direction) * size : current + direction;
+    if (games[idx]) handleFocusSelect(games[idx].id);
   }
 
   function shiftShot(delta) {
@@ -401,6 +424,7 @@
     }
     try {
       const res = await API.saveSettings({ steamApiKey: key });
+      if (!res || !res.ok) { toast('err', res?.error || 'Could not save the key.'); return; }
       input.value = '';
       if (res && res.state) setState(res.state);
       toast('ok', 'Steam API key saved securely. Syncing your owned games...');
@@ -445,9 +469,11 @@
     if (!key) return;
     try {
       const res = await API.saveSettings({ [key]: Boolean(value) });
-      if (res && res.state) setState(res.state);
-      if (key === 'startWithWindows') toast('info', value ? 'EyadVault will start with Windows.' : 'EyadVault will not start with Windows.');
-      if (key === 'scanOnStartup') toast('info', value ? 'EyadVault will rescan your launchers on startup.' : 'Startup rescan turned off.');
+      if (!res?.ok) { toast('err', res?.error || 'Could not save that setting.'); return; }
+      if (res.state) setState(res.state);
+      if (key === 'matchTitles') toast('info', value ? 'Steam title searches enabled for the next scan.' : 'Steam title searches turned off.');
+      if (key === 'startWithWindows') toast('info', value ? 'Riftline will start with Windows.' : 'Riftline will not start with Windows.');
+      if (key === 'scanOnStartup') toast('info', value ? 'Riftline will rescan your launchers on startup.' : 'Startup rescan turned off.');
     } catch (err) {
       toast('err', 'Could not save that setting.');
     }
@@ -514,7 +540,7 @@
       }
       if (res.state) setState(res.state);
       GV.closeModal();
-      toast('ok', `Added "${res.title || title}" to your vault.`);
+      toast('ok', `Added "${res.title || title}" to your library.`);
     } catch (err) {
       a.error = 'Could not add that game: ' + ((err && err.message) || err);
       GV.renderModal();
@@ -550,7 +576,7 @@
     const res = await doScan();
     if (res) {
       const merged = allGames().filter((g) => !g.hidden);
-      toast('ok', `Library refreshed - ${merged.length} ${GV.plural(merged.length, 'game')} in your vault.`);
+      toast('ok', `Library refreshed - ${merged.length} ${GV.plural(merged.length, 'game')} in your library.`);
     }
   }
   GV.rescan = rescan;
@@ -562,7 +588,12 @@
   function handleAction(action, target) {
     const id = target.dataset.id || '';
     switch (action) {
+      case 'page-prev': moveSelection(-1, true); break;
+      case 'page-next': moveSelection(1, true); break;
+      case 'open-grid': $('#view-grid').click(); break;
+      case 'open-stats': GV.openStats(); break;
       case 'set-filter':
+        ui.focusKey = '';
         ui.filter = target.dataset.filter || 'all';
         scrollTop();
         GV.renderSidebar();
@@ -655,7 +686,6 @@
       'view-focus-ico': 'focus',
       'view-grid-ico': 'grid',
       'view-list-ico': 'list',
-      'btn-stats': 'chart',
       'btn-scan': 'refresh',
       'btn-settings': 'settings',
     };
@@ -669,23 +699,37 @@
     const search = $('#search');
     search.addEventListener('input', () => {
       ui.search = search.value;
+      ui.focusKey = '';
       GV.renderTopbarState();
       GV.renderContent();
       scrollTop();
     });
     $('#search-clear').addEventListener('click', clearSearch);
     $('#btn-palette').addEventListener('click', () => GV.openPalette(''));
-    $('#btn-stats').addEventListener('click', () => GV.openStats());
     const installsBtn = $('#btn-installs');
     if (installsBtn) installsBtn.addEventListener('click', () => { if (GV.openInstalls) GV.openInstalls(); });
 
     $('#sort').addEventListener('change', (e) => {
       ui.sort = e.target.value;
+      ui.focusKey = '';
+      GV.saveLayout();
       GV.renderContent();
     });
-    $('#view-focus').addEventListener('click', () => { ui.view = 'focus'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
-    $('#view-grid').addEventListener('click', () => { ui.view = 'grid'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
-    $('#view-list').addEventListener('click', () => { ui.view = 'list'; GV.renderTopbarState(); GV.renderContent(); scrollTop(); });
+    for (const view of ['focus', 'grid', 'list']) {
+      document.getElementById('view-' + view).addEventListener('click', () => {
+        ui.view = view;
+        GV.saveLayout();
+        GV.renderTopbarState();
+        GV.renderContent();
+        scrollTop();
+      });
+    }
+    let slots = GV.pageSize();
+    window.addEventListener('resize', () => {
+      if (slots === GV.pageSize()) return;
+      slots = GV.pageSize();
+      if (ui.view === 'focus' && !ui.modal) GV.scheduleRender();
+    });
     $('#btn-scan').addEventListener('click', rescan);
     $('#btn-settings').addEventListener('click', () => GV.openSettings());
 
@@ -699,7 +743,7 @@
         ui.noteDrafts[t.dataset.noteKey] = t.value;
         const status = $('#focus-note-status');
         if (status && status.id === 'focus-note-status' && $('#focus-note') === t) {
-          status.textContent = 'Unsaved changes';
+          status.textContent = GV.noteStatus(GV.mergedGameForKey(t.dataset.noteKey), t.value);
         }
       }
     });
@@ -716,7 +760,7 @@
         ui.noteDrafts[t.dataset.noteKey] = t.value;
         const noteBox = t.closest('.detail-note-box');
         const status = noteBox && noteBox.querySelector('.note-status');
-        if (status) status.textContent = 'Unsaved changes';
+        if (status) status.textContent = GV.noteStatus(GV.mergedGameForKey(t.dataset.noteKey), t.value);
       }
     });
 
@@ -754,6 +798,17 @@
       const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && t?.dataset?.noteKey) {
+        e.preventDefault();
+        saveNote(t.dataset.noteKey);
+        return;
+      }
+      if (!ui.modal && ui.view === 'focus' && !typing && !e.altKey && !e.metaKey && !e.ctrlKey
+          && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        moveSelection(e.key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (ui.modal === 'palette') GV.closeModal();
@@ -835,8 +890,6 @@
         if (!img.complete) settled = false;
       });
     });
-    const amb = $('#ambient-img');
-    if (amb && amb.getAttribute('src') && !amb.complete) settled = false;
     return settled;
   }
 
@@ -1050,7 +1103,7 @@
           paletteRows: document.querySelectorAll('.palette-row').length,
           skeletons: document.querySelectorAll('.desc-skeleton').length,
           descStart: ((document.querySelector('#detail-desc') || {}).textContent || '').slice(0, 24),
-          ambientArt: Boolean($('#ambient') && $('#ambient').classList.contains('has-art')),
+          heroArt: Boolean($('.feature-art img.is-loaded')),
           imagesSettled: settled,
           detailsLoaded: Object.keys(ui.details).length,
         },
@@ -1063,6 +1116,13 @@
   /* ================================================================== */
 
   async function init() {
+    try {
+      const layout = JSON.parse(localStorage.getItem('riftline.layout') || '{}');
+      if (!location.search.includes('smoke')) {
+        if (['focus', 'grid', 'list'].includes(layout.view)) ui.view = layout.view;
+        if (Array.from($('#sort').options).some(o => o.value === layout.sort)) ui.sort = layout.sort;
+      }
+    } catch { /* Defaults work without persistent browser storage. */ }
     bindStatic();
     let s;
     try {
@@ -1070,7 +1130,7 @@
     } catch (err) {
       GV.errors.push('getState failed: ' + ((err && err.message) || err));
       const txt = $('.boot-text');
-      if (txt) txt.textContent = 'Could not start EyadVault. Close and reopen the app.';
+      if (txt) txt.textContent = 'Could not start Riftline. Close and reopen the app.';
       return;
     }
     GV.state = s;

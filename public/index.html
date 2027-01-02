@@ -3,18 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: gvcover: https://*.steamstatic.com https://*.steamcontent.com https://*.epicgames.com https://*.epicgames.dev https://*.epicgamescdn.com https://*.unrealengine.com https://avatars.fastly.steamstatic.com https://avatars.steamstatic.com https://community.cloudflare.steamstatic.com https://steamcommunity.com; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>EyadVault</title>
+  <title>Riftline</title>
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="stylesheet" href="css/fonts.css">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/riftline.css">
 </head>
 <body>
-  <div class="ambient" id="ambient" aria-hidden="true">
-    <div class="ambient-art"><img id="ambient-img" alt="" draggable="false"></div>
-    <div class="ambient-scrim"></div>
-    <div class="ambient-grain"></div>
-  </div>
-
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar" aria-label="Library navigation"></aside>
 
@@ -22,7 +17,7 @@
       <header class="topbar" id="topbar">
         <div class="searchbox glass-pill">
           <span class="search-ico" id="search-ico" aria-hidden="true"></span>
-          <input id="search" type="text" placeholder="Search your vault..." autocomplete="off" spellcheck="false" aria-label="Search games">
+          <input id="search" type="text" placeholder="Search games" autocomplete="off" spellcheck="false" aria-label="Search games">
           <kbd class="key-hint">/</kbd>
           <button class="search-clear" id="search-clear" type="button" aria-label="Clear search" hidden></button>
         </div>
@@ -51,7 +46,7 @@
             <button id="view-grid" type="button" title="Poster grid" aria-label="Poster grid"><span class="seg-ico" id="view-grid-ico" aria-hidden="true"></span><span>Grid</span></button>
             <button id="view-list" type="button" title="List view" aria-label="List view"><span class="seg-ico" id="view-list-ico" aria-hidden="true"></span><span>List</span></button>
           </div>
-          <button id="btn-stats" class="icon-btn glass-pill" type="button" title="Library insights" aria-label="Library insights"></button>
+
           <button id="btn-scan" class="icon-btn glass-pill" type="button" title="Rescan library (F5)" aria-label="Rescan library"></button>
           <button id="btn-settings" class="icon-btn glass-pill" type="button" title="Settings &amp; accounts" aria-label="Settings and accounts"></button>
         </div>
@@ -67,7 +62,7 @@
   <div id="boot" class="boot">
     <div class="boot-glow"></div>
     <div class="boot-mark" id="boot-mark"></div>
-    <div class="boot-text">Opening your vault...</div>
+    <div class="boot-text">Opening Riftline…</div>
   </div>
 
   <script src="js/icons.js"></script>

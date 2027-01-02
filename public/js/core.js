@@ -1,4 +1,4 @@
-/* EyadVault renderer - shared core helpers, state, toasts and image hydration. */
+/* Riftline renderer - shared core helpers, state, toasts and image hydration. */
 (function () {
   'use strict';
 
@@ -68,7 +68,7 @@
     focusKey: '',
     details: {},
     detailLoading: {},
-    noteDrafts: {},
+    noteDrafts: Object.create(null),
     renaming: false,
     renameValue: '',
     add: null,
@@ -196,6 +196,8 @@
     if (!g) return null;
     const items = installItems();
     if (!items.length) return null;
+    const chosenInstall = items.find(it => it && (it.gameId === g.id || it.key === g.id));
+    if (chosenInstall || g.installed) return chosenInstall || null;
     const ids = new Set();
     if (g.id) ids.add(g.id);
     if (g.groupKey) ids.add(g.groupKey);
@@ -296,7 +298,7 @@
   function installMetricsText(item) {
     if (!item) return '';
     const bits = [];
-    if (item.totalBytes > 0 && item.doneBytes != null) bits.push(`${fmtBytes(item.doneBytes)} of ${fmtBytes(item.totalBytes)}`);
+    if (item.totalBytes > 0 && item.doneBytes != null) bits.push(`${fmtBytes(item.doneBytes) || '0 B'} of ${fmtBytes(item.totalBytes)}`);
     else if (item.totalBytes > 0) bits.push(fmtBytes(item.totalBytes));
     else if (item.doneBytes > 0) bits.push(fmtBytes(item.doneBytes));
     if (item.speedBps > 0) bits.push(fmtSpeed(item.speedBps));
@@ -309,27 +311,34 @@
   function installSummary() {
     const items = installItems();
     if (!items.length) return null;
-    const withProgress = items.filter((it) => installPercent(it) != null);
-    const percent = withProgress.length
-      ? Math.round(withProgress.reduce((sum, it) => sum + installPercent(it), 0) / withProgress.length)
-      : null;
-    let etaSeconds = 0;
-    let etaCount = 0;
+    // Weight each measurable transfer by size, including paused downloads.
+    let doneBytes = 0;
+    let totalBytes = 0;
+    let measured = 0;
+    const active = items.filter(it => it.status !== 'paused' && it.status !== 'waiting');
     for (const it of items) {
-      if (it && it.status !== 'paused' && it.status !== 'waiting' && Number(it.etaSeconds) > 0) {
-        etaSeconds += Number(it.etaSeconds);
-        etaCount += 1;
-      }
+      const size = Number(it.totalBytes);
+      if (!Number.isFinite(size) || size <= 0 || it.status === 'waiting') continue;
+      const done = it.doneBytes == null ? (it.progress == null ? NaN : size * it.progress) : Number(it.doneBytes);
+      if (!Number.isFinite(done)) continue;
+      totalBytes += size;
+      doneBytes += Math.min(size, Math.max(0, done));
+      measured++;
     }
+    const percent = totalBytes ? Math.round(100 * doneBytes / totalBytes)
+      : items.length === 1 ? installPercent(items[0]) : null;
+    const etaSeconds = active.length && active.every(it => Number.isFinite(it.etaSeconds) && it.etaSeconds > 0)
+      ? Math.max(...active.map(it => it.etaSeconds)) : null;
     return {
       count: items.length,
-      active: items.filter((it) => it.status !== 'paused' && it.status !== 'waiting').length,
+      active: active.length,
       paused: items.filter((it) => it.status === 'paused').length,
       waiting: items.filter((it) => it.status === 'waiting').length,
       percent,
-      etaSeconds: etaCount ? etaSeconds : null,
-      doneBytes: items.reduce((sum, it) => sum + (Number(it.doneBytes) || 0), 0),
-      totalBytes: items.reduce((sum, it) => sum + (Number(it.totalBytes) || 0), 0),
+      etaSeconds,
+      partial: measured > 0 && measured < items.length,
+      doneBytes,
+      totalBytes,
     };
   }
   GV.installSummary = installSummary;
@@ -356,7 +365,7 @@
   GV.initials = initials;
 
   function firstLetter(title) {
-    const m = String(title || '').trim().match(/[A-Za-z0-9]/);
+    const m = String(title || '').trim().match(/[\p{L}\p{N}]/u);
     return m ? m[0].toUpperCase() : '#';
   }
   GV.firstLetter = firstLetter;
@@ -436,18 +445,26 @@
 
   function gameNote(g) {
     const notes = settingsObj().notes || {};
-    return String(notes[ratingKey(g)] || '');
+    return Object.hasOwn(notes, ratingKey(g)) ? String(notes[ratingKey(g)]) : '';
   }
   GV.gameNote = gameNote;
+  GV.noteStatus = (g, value) => value !== gameNote(g) ? 'Unsaved changes' : value ? 'Saved' : 'No note yet';
+  GV.saveLayout = () => {
+    try { localStorage.setItem('riftline.layout', JSON.stringify({ view: GV.ui.view, sort: GV.ui.sort })); }
+    catch { /* Layout preferences are optional. */ }
+  };
 
   /**
    * Combines every copy of the same game (same normalized title across sources)
    * into one library entry. The chosen version is persisted per group in
    * settings.preferredVersions; by default an installed copy wins.
    */
+  // Full state messages replace the snapshots. Progress ticks reuse them.
+  let index;
   function mergedGames() {
     const raws = rawAllGames();
     const settings = settingsObj();
+    if (index && index.raws === raws && index.settings === settings) return index.list;
     const prefs = settings.preferredVersions || {};
     const ratings = settings.ratings || {};
     const notes = settings.notes || {};
@@ -478,32 +495,40 @@
         versionCount: variants.length,
         favorite: all.some((v) => v.favorite),
         hidden: visible.length === 0,
+        lastPlayed: Math.max(0, ...all.map(v => Number(v.lastPlayed) || 0), sessions[0] || 0) || null,
+        playtimeMinutes: all.reduce((sum, v) => sum + (Number(v.playtimeMinutes) || 0), 0),
         playSessions: sessions,
         launches,
         rating: Number(ratings[key]) || 0,
-        note: String(notes[key] || ''),
+        note: Object.hasOwn(notes, key) ? String(notes[key]) : '',
       });
     }
+    const byId = new Map();
+    const byKey = new Map();
+    for (const game of out) {
+      byKey.set(game.groupKey, game);
+      for (const variant of game.variants) byId.set(variant.id, game);
+    }
+    index = { raws, settings, list: out, byId, byKey };
     return out;
   }
 
   function allGames() {
-    return mergedGames();
+    return mergedGames().slice();
   }
   GV.allGames = allGames;
 
   function mergedGameForId(id) {
     if (!id) return null;
-    const list = allGames();
-    const direct = list.find((g) => g.id === id);
-    if (direct) return direct;
-    return list.find((g) => Array.isArray(g.variants) && g.variants.some((v) => v.id === id)) || null;
+    mergedGames();
+    return index.byId.get(id) || null;
   }
   GV.mergedGameForId = mergedGameForId;
 
   function mergedGameForKey(key) {
     if (!key) return null;
-    return allGames().find((g) => g.groupKey === key) || null;
+    mergedGames();
+    return index.byKey.get(key) || null;
   }
   GV.mergedGameForKey = mergedGameForKey;
 
@@ -570,7 +595,7 @@
     if (!token) return true;
     if (text.includes(token)) return true;
     if (token.length < 4) return false;
-    const words = text.split(/[^a-z0-9]+/i).filter(Boolean);
+    const words = text.split(' ');
     const maxDist = token.length >= 6 ? 2 : 1;
     for (const word of words) {
       if (Math.abs(word.length - token.length) > maxDist) continue;
@@ -580,10 +605,10 @@
   }
 
   function searchList(list, query) {
-    const tokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const tokens = titleKey(query).split(/\s+/).filter(Boolean);
     if (!tokens.length) return list;
     return list.filter((g) => {
-      const hay = String(g.title || '').toLowerCase();
+      const hay = titleKey(g.title);
       return tokens.every((t) => tokenMatches(t, hay));
     });
   }
@@ -703,6 +728,13 @@
 
   function handleImgFail(img, kind) {
     img.classList.add('is-failed');
+    if (kind === 'hero' && img.closest('.feature-art')) {
+      img.dataset.img = 'art';
+      img.classList.remove('is-failed');
+      img.addEventListener('error', () => img.classList.add('is-failed'), { once: true });
+      img.src = imgSrc(img.dataset.id, 'art');
+      return;
+    }
     if (kind === 'hero') {
       const host = img.closest('.hero, .detail-hero');
       if (host) {
