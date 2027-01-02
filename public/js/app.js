@@ -617,6 +617,10 @@
   function handleAction(action, target) {
     const id = target.dataset.id || '';
     switch (action) {
+      case 'storage': GV.openStorage(); break;
+      case 'manage-collections': GV.openOrganizer(); break;
+      case 'organize': GV.openOrganizer(id); break;
+      case 'fold-collections': GV.toggleCollections(); break;
       case 'app-update': handleUpdate(); break;
       case 'page-prev': moveSelection(-1, true); break;
       case 'page-next': moveSelection(1, true); break;
@@ -824,6 +828,7 @@
     window.addEventListener('drop', (e) => e.preventDefault());
 
     window.addEventListener('keydown', (e) => {
+      if (document.querySelector('#library-tools[open]')) return;
       const t = e.target;
       const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
@@ -1170,6 +1175,11 @@
     if (boot) boot.classList.add('hide');
     renderAll();
 
+    API.onPresence?.(status => {
+      if (GV.state) GV.state.discordStatus = status;
+      const line = document.getElementById('presence-status');
+      if (line) line.textContent = GV.presenceText();
+    });
     API.onState((next) => {
       if (!next) return;
       if (next.installsOnly) setState(next);

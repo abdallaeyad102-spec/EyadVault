@@ -3,6 +3,14 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('eyadvault', {
+  artwork: (id, kind, reset) => ipcRenderer.invoke('gv:artwork', { id, kind, reset }),
+  collections: data => ipcRenderer.invoke('gv:collections', data),
+  storage: measure => ipcRenderer.invoke('gv:storage', measure),
+  onPresence: cb => {
+    const listener = (_event, status) => cb(status);
+    ipcRenderer.on('gv:presence', listener);
+    return () => ipcRenderer.removeListener('gv:presence', listener);
+  },
   getState: () => ipcRenderer.invoke('gv:get-state'),
   scan: (opts) => ipcRenderer.invoke('gv:scan', opts || {}),
   launch: (id) => ipcRenderer.invoke('gv:launch', id),

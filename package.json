@@ -1,7 +1,7 @@
 {
   "name": "riftline",
   "productName": "Riftline",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "All your games from Steam, Epic Games, Xbox and more in one library.",
   "main": "main.js",
   "author": "Eyad",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "scan": "node test/scan-test.js",
-    "test": "node test/epicfree-test.js && node test/installs-test.js && node test/library-test.js && node test/updates-test.js",
+    "test": "node test/epicfree-test.js && node test/installs-test.js && node test/library-test.js && node test/updates-test.js && node test/features-test.js",
     "dist": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {

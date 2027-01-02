@@ -2,7 +2,7 @@
 
 const {
   app, BrowserWindow, Menu, ipcMain, shell, dialog, protocol, net,
-  safeStorage, session,
+  safeStorage, session, nativeImage,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -15,6 +15,8 @@ const epicfree = require('./lib/epicfree');
 const epiclocal = require('./lib/epiclocal');
 const installs = require('./lib/installs');
 
+const libraryTools = require('./lib/library');
+const play = require('./lib/play');
 const APP_NAME = 'Riftline';
 const WINDOWS_APP_ID = 'com.eyadvault.app';
 const APP_VERSION = require('./package.json').version;
@@ -81,6 +83,11 @@ function splitArgs(str) {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_STORE = () => ({
+  collections: libraryTools.defaults(),
+  artwork: {},
+  trackTime: true,
+  autoAccent: true,
+  discord: false,
   favorites: [],
   hidden: [],
   customGames: [],
@@ -116,6 +123,9 @@ function loadStore() {
     const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
     store = { ...DEFAULT_STORE(), ...raw };
     store.steam = { ...DEFAULT_STORE().steam, ...(raw.steam || {}) };
+    if (!Array.isArray(store.collections)) store.collections = libraryTools.defaults();
+    store.collections = store.collections.filter(c => c && typeof c.id === 'string' && typeof c.name === 'string' && Array.isArray(c.games));
+    if (!store.artwork || typeof store.artwork !== 'object' || Array.isArray(store.artwork)) store.artwork = {};
     if (!Array.isArray(store.favorites)) store.favorites = [];
     if (!Array.isArray(store.hidden)) store.hidden = [];
     if (!Array.isArray(store.customGames)) store.customGames = [];
@@ -184,6 +194,11 @@ function getSteamApiKey() {
 
 function sanitizeSettings() {
   return {
+    collections: store.collections,
+    artwork: store.artwork,
+    autoAccent: store.autoAccent,
+    trackTime: store.trackTime,
+    discord: store.discord,
     favorites: store.favorites,
     hidden: store.hidden,
     customGames: store.customGames,
@@ -430,6 +445,8 @@ function composeFromRaw(raw) {
     if (h) {
       if (h.lastPlayed && (!g.lastPlayed || h.lastPlayed > g.lastPlayed)) g.lastPlayed = h.lastPlayed;
       g.launches = h.launches || 0;
+      g.trackedMs = h.trackedMs || 0;
+      g.playtimeMinutes = play.minutes(g, h);
       g.playSessions = Array.isArray(h.sessions) ? h.sessions.slice() : [];
     }
     if (g.iconFile === undefined && iconsById.has(g.id)) g.iconFile = iconsById.get(g.id);
@@ -1117,6 +1134,7 @@ function getState() {
     epicFree,
     installs: buildInstallsState(),
     version: APP_VERSION,
+    playing, discordStatus,
     appUpdate: updates?.status() || { phase: 'idle' },
     packaged: app.isPackaged,
   };
@@ -1354,7 +1372,7 @@ async function fetchImage(url) {
 function imageResponse(image) {
   if (!image) return new Response('', { status: 404 });
   const mime = EXT_MIME[image.ext] || 'image/jpeg';
-  const headers = { 'content-type': mime, 'cache-control': 'public, max-age=31536000, immutable' };
+  const headers = { 'access-control-allow-origin': '*', 'content-type': mime, 'cache-control': 'public, max-age=31536000, immutable' };
   if (image.buf) return new Response(image.buf, { status: 200, headers });
   try {
     return new Response(fs.readFileSync(image.file), { status: 200, headers });
@@ -1377,6 +1395,16 @@ function registerCoverProtocol() {
       const kind = parts[1] || 'cover';
       const game = gamesById.get(id);
       if (!game) return new Response('', { status: 404 });
+
+      if (kind === 'hero' || kind === 'cover') {
+        const name = store.artwork[libraryTools.gameKey(game)]?.[kind];
+        if (libraryTools.isArtFile(name)) {
+          const input = await fs.promises.readFile(path.join(USER_DATA, 'artwork', name)).catch(() => null);
+          if (input) return new Response(input, { headers: {
+            'content-type': 'image/png', 'cache-control': 'no-store', 'access-control-allow-origin': '*',
+          } });
+        }
+      }
 
       if (kind === 'icon') {
         const iconFile = game.iconFile || iconsById.get(id);
@@ -1405,6 +1433,7 @@ function registerCoverProtocol() {
           return new Response(fs.readFileSync(localFile), {
             status: 200,
             headers: {
+              'access-control-allow-origin': '*',
               'content-type': EXT_MIME[ext] || 'image/jpeg',
               'cache-control': 'public, max-age=86400',
             },
@@ -1569,11 +1598,7 @@ async function launchGame(id) {
       await openExeOrFile(launch.exe || game.exe, launch.args || [], launch.cwd);
     }
 
-    const prev = store.playHistory[id] || {};
-    const now = Date.now();
-    const sessions = Array.isArray(prev.sessions) ? prev.sessions.slice(-29) : [];
-    sessions.push(now);
-    store.playHistory[id] = { lastPlayed: now, launches: (prev.launches || 0) + 1, sessions };
+    if (!tracker.active.has(id)) play.recordLaunch(store.playHistory, id, Date.now());
     saveStore();
     await refreshAfterStoreChange();
     return { ok: true, message };
@@ -1813,6 +1838,10 @@ async function toggleHidden(id) {
   const set = new Set(store.hidden);
   if (set.has(id)) set.delete(id); else set.add(id);
   store.hidden = [...set];
+  if (set.has(id) && playing?.id === id) {
+    playing = null;
+    presence.close();
+  }
   saveStore();
   await refreshAfterStoreChange();
   return { ok: true, hidden: set.has(id), state: getState() };
@@ -1910,6 +1939,10 @@ async function saveSettingsPatch(patch = {}) {
     store.steam.showUninstalled = Boolean(patch.showUninstalled);
     needsRefresh = true;
   }
+  for (const option of ['autoAccent', 'trackTime', 'discord']) {
+    if (Object.hasOwn(patch, option)) store[option] = Boolean(patch[option]);
+  }
+  if (!store.trackTime) store.discord = false;
   if ('matchTitles' in patch) store.matchTitles = Boolean(patch.matchTitles);
   if ('scanOnStartup' in patch) store.scanOnStartup = Boolean(patch.scanOnStartup);
   if ('startWithWindows' in patch) {
@@ -1918,6 +1951,10 @@ async function saveSettingsPatch(patch = {}) {
   if (!saveStore()) {
     store = previous;
     return { ok: false, error: 'Could not save settings. Check your disk space and try again.' };
+  }
+  if ('trackTime' in patch || 'discord' in patch) {
+    if (!store.discord || !store.trackTime) presence.close();
+    sampleGames();
   }
   if ('startWithWindows' in patch) applyAutoStart(store.startWithWindows);
   if (needsRefresh) await refreshAfterStoreChange(); else broadcastState();
@@ -1958,7 +1995,114 @@ function startAppUpdates() {
   app.once('before-quit', () => clearInterval(periodic));
 }
 
+const tracker = play.createTracker();
+let playing = null;
+let discordStatus = 'idle';
+const presence = require('./lib/presence').presence(status => {
+  if (discordStatus === status) return;
+  discordStatus = status;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('gv:presence', status);
+});
+let pendingSample = false;
+let closing = false;
+
+async function sampleGames() {
+  if (SMOKE_MODE || closing || pendingSample || !library) return;
+  pendingSample = true;
+  try {
+    const watch = store.trackTime && library.games.some(g => g.installed && !g.hidden);
+    const paths = watch ? await play.runningPaths() : [];
+    if (closing) return;
+    const result = tracker.tick(library.games, store.trackTime ? paths : [], store.playHistory, Date.now());
+    playing = result.current;
+    presence.sync(store.discord && store.trackTime ? playing : null);
+    if (result.changed) {
+      saveStore();
+      await refreshAfterStoreChange();
+    }
+  } catch {
+    // Skip the unobserved interval and stop sharing until the next good sample.
+    for (const session of tracker.active.values()) session.tick = null;
+    presence.close();
+  } finally { pendingSample = false; }
+}
+
+function startGameTracking() {
+  if (SMOKE_MODE || process.platform !== 'win32') return;
+  const timer = setInterval(sampleGames, 15000);
+  timer.unref();
+  setTimeout(sampleGames, 2500).unref();
+  app.once('before-quit', () => {
+    closing = true;
+    clearInterval(timer);
+    presence.close();
+    if (tracker.active.size) {
+      tracker.tick([], [], store.playHistory, Date.now());
+      saveStore();
+    }
+  });
+}
+
+function persistLibraryField(field, next) {
+  const previous = store[field];
+  store[field] = next;
+  if (!saveStore()) {
+    store[field] = previous;
+    throw new Error('Could not save to disk. Check your free space.');
+  }
+  broadcastState();
+}
+
+async function changeArtwork({ id, kind, reset }) {
+  const game = gamesById.get(id);
+  if (!game || !['cover', 'hero'].includes(kind)) throw new Error('Choose a game and artwork type.');
+  const key = libraryTools.gameKey(game);
+  const root = path.join(USER_DATA, 'artwork');
+  let name;
+  if (!reset) {
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      title: kind === 'cover' ? 'Choose a game cover' : 'Choose a background',
+      properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }],
+    });
+    if (pick.canceled || !pick.filePaths.length) return { canceled: true };
+    name = await libraryTools.saveArtwork(root, pick.filePaths[0], nativeImage);
+  }
+  const current = { ...store.artwork[key] };
+  const old = current[kind];
+  if (name) current[kind] = name;
+  else delete current[kind];
+  const next = { ...store.artwork, [key]: current };
+  if (!Object.keys(current).length) delete next[key];
+  persistLibraryField('artwork', next);
+  if (libraryTools.isArtFile(old)) fs.promises.unlink(path.join(root, old)).catch(() => {});
+  return { ok: true, state: getState() };
+}
+
+let storageJob;
+function registerLibraryIpc() {
+  ipcMain.handle('gv:artwork', async (_e, data) => {
+    try { return await changeArtwork(data); }
+    catch (err) { return { error: err.message }; }
+  });
+  ipcMain.handle('gv:collections', (_e, data = {}) => {
+    try {
+      const game = gamesById.get(data.gameId);
+      const key = game ? libraryTools.gameKey(game) : '';
+      const next = libraryTools.changeCollection(store.collections, { ...data, key });
+      persistLibraryField('collections', next);
+      return { ok: true, state: getState() };
+    } catch (err) { return { error: err.message }; }
+  });
+  ipcMain.handle('gv:storage', async (_e, measure) => {
+    if (!storageJob) {
+      storageJob = libraryTools.storage(library?.games || [], measure === true).finally(() => { storageJob = null; });
+    }
+    return storageJob;
+  });
+}
+
 function registerIpc() {
+  registerLibraryIpc();
   ipcMain.handle('gv:check-updates', () => updates?.check() || { phase: 'development' });
   ipcMain.handle('gv:apply-update', async () => {
     if (updates?.status().phase === 'portable') {
@@ -2218,6 +2362,7 @@ if (!gotLock) {
 
     startInstallPolling();
     startAppUpdates();
+    startGameTracking();
     createWindow();
     scheduleEpicFreeJobs();
 

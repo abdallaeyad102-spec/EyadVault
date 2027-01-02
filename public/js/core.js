@@ -119,6 +119,7 @@
   function fmtPlaytime(min) {
     const m = Number(min);
     if (!Number.isFinite(m) || m <= 0) return '';
+    if (m < 0.5) return '<1m';
     if (m < 60) return `${Math.round(m)}m`;
     const h = m / 60;
     if (h >= 100) return `${Math.round(h)}h`;
@@ -497,6 +498,7 @@
         hidden: visible.length === 0,
         lastPlayed: Math.max(0, ...all.map(v => Number(v.lastPlayed) || 0), sessions[0] || 0) || null,
         playtimeMinutes: all.reduce((sum, v) => sum + (Number(v.playtimeMinutes) || 0), 0),
+        trackedMs: all.reduce((total, v) => total + (Number(v.trackedMs) || 0), 0),
         playSessions: sessions,
         launches,
         rating: Number(ratings[key]) || 0,
@@ -538,6 +540,10 @@
   GV.visibleBase = visibleBase;
 
   function applyFilter(list, filter) {
+    if (filter?.startsWith('collection:')) {
+      const members = new Set(GV.collection(filter)?.games);
+      return list.filter(g => members.has(g.groupKey));
+    }
     switch (filter) {
       case 'installed': return list.filter((g) => g.installed);
       case 'favorites': return list.filter((g) => g.favorite);
@@ -640,6 +646,7 @@
   GV.recentsList = recentsList;
 
   function filterLabel(filter) {
+    if (filter?.startsWith('collection:')) return GV.collection(filter)?.name || 'Collection';
     if (typeof filter === 'string' && filter.startsWith('launcher:')) {
       const id = filter.slice('launcher:'.length);
       return lcInfo(id).name;
@@ -706,7 +713,9 @@
   /* ------------------------------------------------------------------ */
 
   function imgSrc(id, kind) {
-    return `gvcover://game/${enc(id)}/${kind}`;
+    const key = mergedGameForId(id)?.groupKey;
+    const file = GV.state?.settings?.artwork?.[key]?.[kind];
+    return `gvcover://game/${enc(id)}/${kind}` + (file ? '?v=' + enc(file) : '');
   }
   GV.imgSrc = imgSrc;
 
@@ -767,6 +776,7 @@
       const kind = img.dataset.img;
       img.addEventListener('load', () => {
         img.classList.add('is-loaded');
+        GV.sampleAccent(img);
         if (kind === 'icon') {
           const fb = img.parentElement && img.parentElement.querySelector('.icon-fallback');
           if (fb) fb.hidden = true;
@@ -777,6 +787,7 @@
         }
       }, { once: true });
       img.addEventListener('error', () => handleImgFail(img, kind), { once: true });
+      if (kind === 'cover' || kind === 'hero') img.crossOrigin = 'anonymous';
       try { img.src = imgSrc(id, kind); } catch (e) { handleImgFail(img, kind); }
     });
   }

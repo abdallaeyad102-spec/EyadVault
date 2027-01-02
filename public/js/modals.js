@@ -118,6 +118,7 @@
     const ui = GV.ui;
     ui.modal = 'detail';
     ui.detailId = game.id;
+    GV.resetAccent();
     ui.focusKey = game.groupKey;
     ui.renaming = false;
     ui.renameValue = '';
@@ -304,6 +305,7 @@
     if (g.steamAppId) {
       actions.push(`<button class="btn btn-ghost" type="button" data-action="open-link" data-url="https://store.steampowered.com/app/${enc(g.steamAppId)}/">${svg('external')}Store page</button>`);
     }
+    actions.push(`<button class="btn btn-ghost" data-action="organize" data-id="${esc(g.id)}">${svg('image')}Customize</button>`);
     actions.push('<span class="spacer"></span>');
     if (g.custom) {
       if (!ui.renaming) actions.push(`<button class="btn btn-ghost" type="button" data-action="rename-start" data-id="${esc(g.id)}">${svg('edit')}Rename</button>`);
@@ -417,13 +419,17 @@
   function prefsHtml() {
     const s = (GV.state && GV.state.settings) || {};
     const items = [
+      { key: 'autoAccent', title: 'Match accent to artwork', sub: 'Use the colors of your selected game.', value: s.autoAccent !== false },
+      { key: 'trackTime', title: 'Track playtime automatically', sub: 'While Riftline is open, check running apps for visible library games, including games opened elsewhere. Turning this off also stops Discord sharing.', value: s.trackTime !== false },
+      { key: 'discord', title: 'Discord Rich Presence', sub: 'Share the current game and elapsed time with your Discord activity audience. Requires playtime tracking and Discord desktop.', value: !!s.discord, disabled: s.trackTime === false },
       { key: 'showUninstalled', title: 'Show games I own but have not installed', sub: 'Lists owned games that are not installed, including games found in this PC\'s library caches.', value: !(s.steam && s.steam.showUninstalled === false) },
       { key: 'matchTitles', title: 'Find artwork by game title', sub: 'Allow Steam Store searches for non-Steam titles during scans. Other artwork and sync requests are separate.', value: s.matchTitles !== false },
       { key: 'scanOnStartup', title: 'Rescan on startup', sub: 'Look for newly installed or removed games each time Riftline opens.', value: s.scanOnStartup !== false },
       { key: 'startWithWindows', title: 'Start with Windows', sub: 'Open Riftline automatically when you sign in to your PC.', value: Boolean(s.startWithWindows) },
     ];
     return items.map((it) => `<div class="toggle-row"><div><div class="tr-title">${esc(it.title)}</div><div class="tr-sub">${esc(it.sub)}</div></div>`
-      + `<button class="switch${it.value ? ' on' : ''}" type="button" role="switch" aria-checked="${it.value ? 'true' : 'false'}" aria-label="${esc(it.title)}" data-action="toggle-setting" data-key="${it.key}"></button></div>`).join('');
+      + `<button class="switch${it.value ? ' on' : ''}" type="button" role="switch" aria-checked="${it.value ? 'true' : 'false'}" aria-label="${esc(it.title)}" data-action="toggle-setting" data-key="${it.key}" ${it.disabled ? "disabled" : ""}></button></div>`
+      + (it.key === "discord" && s.discord ? `<div id="presence-status" role="status">${esc(GV.presenceText())}</div>` : "")).join('');
   }
 
   function hiddenHtml() {

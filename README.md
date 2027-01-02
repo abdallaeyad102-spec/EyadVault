@@ -8,7 +8,7 @@ One Windows library for the games you own across Steam, Epic, Xbox and other PC 
 
 ## Getting started
 
-Riftline 2.0 is the new name for EyadVault. It keeps the same Windows app ID and reads the same local profile, including your favorites, saved journal entries, ratings and preferred versions.
+Riftline was previously called EyadVault. It keeps the same Windows app ID and reads the same local profile, including your favorites, saved journal entries, ratings and preferred versions.
 
 - **Windows 10 or 11, x64.** The per-user installer is named `Riftline-Setup.exe`. Local builds are unsigned.
 - [Download the latest release](https://github.com/abdallaeyad102-spec/EyadVault/releases/latest). For a ZIP installation, extract the whole Windows x64 archive into its own folder and run Riftline.exe.
@@ -22,6 +22,10 @@ For the standalone ZIP, **Get latest ZIP** opens the release page when a newer v
 
 ## Make the library yours
 
+- **Continue Playing** shows up to eight recently played, installed games in All games. Select a tile to launch it.
+- **Customize** in Focus or Details lets you pick a cover and a background separately. Riftline saves local copies of PNG or JPEG files up to 25 MB. Reset either image to use the launcher artwork again. Turn off **Match accent to artwork** in Settings to keep the orange theme.
+- **Collections** starts with Racing, Multiplayer, Story Games, Backlog and Completed. Use the + beside Collections to create, rename or remove a list. Choose **Customize** on a game to add it to one or more lists. Matching titles share artwork and collections across stores.
+- **Storage manager** groups visible installations by drive and ranks them by size. **Measure missing sizes** reads files in recognized game folders when launcher sizes are missing. Protected folders and standalone shortcuts may show Unknown. Totals include known sizes only.
 - **Focus** puts the selected game above a row of covers. Browse every page using the arrows, or switch to **Grid** for a wall of covers and **List** for a compact table. Your layout and sort order persist.
 - **Details** lets you pick a preferred store copy, open the game folder, or hand off removal to the registered uninstaller. Copies with matching normalized titles share a rating, journal, favorite status and combined play history. The chosen copy determines the launch action and displayed install size.
 - **Insights** highlights playtime, storage use, recent launches and your most-played games. Open **Journal** under a game to leave yourself a note. Save it before closing the app.
@@ -64,8 +68,13 @@ Riftline has no separate account or telemetry service. Settings, play history, n
 | --- | --- |
 | `settings.json` | Preferences, custom entries, journal, ratings, history, jobs and optional account credentials |
 | `library-cache.json` | Last scan for quick startup |
+| `artwork` | Copies of the covers and backgrounds you select |
 | `img-cache` and `icon-cache` | Downloaded artwork and locally extracted icons |
 | `meta-cache.json` | Matches between game titles and Steam entries |
+
+**Playtime.** Automatic tracking is on by default. While open or minimized, Riftline checks executable paths in your Windows session about every 15 seconds. It matches installed games by executable or game folder, skips hidden games and saves play history locally. Very short sessions, protected processes and shortcuts may be missed. Playtime estimates include launcher totals, avoiding double counting when launchers catch up. The Focus view shows separately tracked time under **On this PC**.
+
+**Discord Rich Presence** is off by default. Enable it in Settings with tracking on to share the current game name, elapsed time and Riftline logo through Discord desktop. The game title may include your custom name. Visibility depends on your Discord activity settings. Disabling tracking also disables sharing.
 
 **Network requests.** By default, scans can send non-Steam titles to Steam Store search for artwork. Turn off **Settings → Find artwork by game title** to stop new title searches. This setting leaves other requests enabled, including store details by game ID, artwork, profile images and optional Steam library sync. Steam and Epic image services supply missing artwork. Windows encryption is required to store new Steam keys and Epic refresh tokens.
 
@@ -87,7 +96,7 @@ For a release, publish the installer, its .blockmap, and latest.yml together und
 
 ## Testing
 
-`npm test` runs offline fixtures for Epic offers, Steam and Epic install tracking, the renderer’s library helpers and the update flow.
+`npm test` runs offline fixtures for Epic offers, Steam and Epic install tracking, the renderer’s library helpers, the update flow, artwork, collections, storage, playtime and simulated Discord IPC.
 
 The Electron screenshot runner accepts `GV_SHOT` and `GV_SMOKE_ACTION`. Supported examples include `focus`, `grid`, `list`, `detail`, `settings`, `stats`, `palette`, `versions` and `installs`. Use `GV_SMOKE_INSTALL_FIXTURE=1` or `GV_SMOKE_EPIC_FREE_FIXTURE=1` for sample jobs or offers. The window renders offscreen. Set `GV_SMOKE_PROFILE` to a dedicated test directory to isolate profile writes. A profile without a cached library triggers a real launcher scan. For synthetic testing, provide a sample `library-cache.json` and set `scanOnStartup` to false in its `settings.json`.
 
@@ -103,11 +112,15 @@ lib/appinfo.js          Steam appcache/appinfo sharded (and legacy) binary VDF p
 lib/meta.js             Steam store search for non-Steam art, appdetails enrichment + store text decoding
 lib/epicfree.js         Epic free-games discovery, ownership/price checks, quickPurchase claims and launcher sign-in bootstrap
 lib/updates.js          Windows app update checks, download progress and restart handling
+lib/library.js          Collections, local artwork and storage measurement
+lib/play.js             Windows game detection and playtime accounting
+lib/presence.js         Discord desktop Rich Presence
 lib/installs.js         Read-only install/update progress reader for Steam manifests and Epic launcher logs, speed/ETA tracker
 lib/vdf.js              Small text VDF parser (loginusers.vdf, libraryfolders.vdf, appmanifest_*.acf)
 public/                 Renderer (vanilla JS, no framework): index.html, css (component styles and Riftline theme), js (core, views, modals, app, icons), fonts, assets
 build/                  logo.svg (source icon), logo.png (raster export) + generated icon.ico / icon.png used for the window, taskbar and installer
 tools/icon.js           Regenerates build/icon.* and public/assets/{logo,favicon}.png from build/logo.png (run with Electron)
+test/features-test.js   Library tools, session tracking and Discord fixtures
 test/updates-test.js    Offline update checks and retry tests
 test/library-test.js    Offline search, grouping, journal and download summary checks
 test/scan-test.js       CLI scanner report (`npm run scan`)

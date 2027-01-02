@@ -202,7 +202,7 @@
   GV.updateButton = updateButton;
 
   function sidebarToolsHTML() {
-    const items = [['open-installs', 'download', 'Downloads'], ['open-stats', 'chart', 'Insights'], ['open-epic-free', 'gamepad', 'Free games']];
+    const items = [['open-installs', 'download', 'Downloads'], ['storage', 'drive', 'Storage manager'], ['open-stats', 'chart', 'Insights'], ['open-epic-free', 'gamepad', 'Free games']];
     return '<div class="nav-label tools-label">Tools</div>' + items.map(([action, icon, text]) =>
       `<button class="nav-item" data-action="${action}"><span class="nav-ico">${svg(icon)}</span>${text}</button>`).join('')
       + `<button class="nav-item" id="app-update" data-action="app-update"><span class="nav-ico">${svg('refreshSmall')}</span><span class="nav-text" aria-live="polite">Check for updates</span></button>`;
@@ -262,6 +262,7 @@
       + '<div class="side-scroll">'
       + '<div class="nav-label"><span>Library</span><span class="nav-total">' + counts.all + '</span></div>'
       + navHTML
+      + GV.collectionsHTML(base)
       + sidebarToolsHTML()
       + '</div>'
       + `<div class="side-foot"><button class="btn-add" type="button" data-action="open-add">${svg('plus')}<span>Add a game</span></button>${accountCard}</div>`;
@@ -482,6 +483,7 @@
       ['Release', d && d.releaseDate ? esc(d.releaseDate) : (pending || '-')],
       ['Genres', join(d && d.genres) || pending || '-'],
       ['Playtime', g.playtimeMinutes ? esc(fmtPlaytime(g.playtimeMinutes)) : '-'],
+      ...(g.trackedMs ? [['On this PC', esc(fmtPlaytime(g.trackedMs / 60000))]] : []),
       ['Last played', g.lastPlayed ? esc(timeAgo(g.lastPlayed)) : 'Never'],
       ['Size on disk', g.sizeBytes ? esc(fmtBytes(g.sizeBytes)) : (inst && inst.totalBytes ? esc(fmtBytes(inst.totalBytes)) : '-')],
       ['Status', esc(inst ? installLabelForPill(inst) : (g.installed ? 'Installed' : 'Not installed'))],
@@ -549,11 +551,13 @@
           <div class="focus-actions">
             ${focusActionButtonHTML(g, inst)}
             <button class="hero-detail" data-action="detail" data-id="${id}">Details ${svg('arrowRight')}</button>
+            <button class="hero-detail customize" data-action="organize" data-id="${id}">${svg("image")} Customize</button>
             <button class="round-btn${g.favorite ? ' on' : ''}" data-action="fav" data-id="${id}" aria-pressed="${!!g.favorite}" aria-label="Toggle favorite" title="${g.favorite ? 'Remove from favorites' : 'Add to favorites'}">${svg(g.favorite ? 'heartFill' : 'heart')}</button>
           </div>
           ${inst ? `<div class="focus-install-slot">${installMiniHTML(inst)}</div>` : ''}
         </div>
       </section>
+      ${GV.continueHTML()}
       ${shelvesHTML(games, g)}
       <div class="game-extras">
         <section class="focus-side">
@@ -684,6 +688,10 @@
     } else if (ui.filter === 'installed') {
       const bytes = games.reduce((s, g) => s + (g.sizeBytes || 0), 0);
       sub = `${games.length} ${plural(games.length, 'game')}${bytes ? ` · ${fmtBytes(bytes)}` : ''}`;
+    } else if (ui.filter.startsWith('collection:')) {
+      icon = 'layers';
+      title = filterLabel(ui.filter);
+      text = 'Open a game and choose Customize to add it to this collection.';
     } else if (ui.filter === 'favorites') {
       sub = `${games.length} ${plural(games.length, 'favorite')}`;
     } else if (ui.filter === 'recent') {
@@ -743,7 +751,7 @@
     } else if (ui.filter === 'recent') {
       icon = 'clock';
       title = 'Nothing played yet';
-      text = 'Games you launch through Riftline will show up here.';
+      text = 'Games you launch or track with Riftline will show up here.';
     } else if (ui.filter === 'uninstalled') {
       icon = 'archive';
       title = 'Nothing waiting to be installed';
@@ -770,6 +778,7 @@
   /* ================================================================== */
 
   function renderContent() {
+    GV.resetAccent();
     const content = $('#content');
     if (!content) return;
     const state = GV.state;
@@ -805,7 +814,7 @@
     else if (ui.view === 'list') body = renderListView(games);
     else body = renderGridView(games);
 
-    content.innerHTML = `<div class="content-inner browse-inner">${installStripHTML()}${browseHeaderHTML(games, q)}<div class="browse-view">${body}</div></div>`;
+    content.innerHTML = `<div class="content-inner browse-inner">${installStripHTML()}${GV.continueHTML()}${browseHeaderHTML(games, q)}<div class="browse-view">${body}</div></div>`;
     hydrateImages(content);
   }
 
