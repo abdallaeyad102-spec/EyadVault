@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('eyadvault', {
   scan: (opts) => ipcRenderer.invoke('gv:scan', opts || {}),
   launch: (id) => ipcRenderer.invoke('gv:launch', id),
   install: (id) => ipcRenderer.invoke('gv:install', id),
+  installDismiss: (key) => ipcRenderer.invoke('gv:install-dismiss', key),
+  openInstallLauncher: (key) => ipcRenderer.invoke('gv:install-open-launcher', key),
   uninstall: (id) => ipcRenderer.invoke('gv:uninstall', id),
   openFolder: (id) => ipcRenderer.invoke('gv:open-folder', id),
   pickExe: () => ipcRenderer.invoke('gv:pick-exe'),

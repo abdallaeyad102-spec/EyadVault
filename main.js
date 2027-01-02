@@ -12,6 +12,8 @@ const { spawn, execFile } = require('node:child_process');
 const { scanAll, steamArt, LAUNCHER_META, STEAM_SKIP_APPIDS, STEAM_SKIP_RE } = require('./lib/scanner');
 const meta = require('./lib/meta');
 const epicfree = require('./lib/epicfree');
+const epiclocal = require('./lib/epiclocal');
+const installs = require('./lib/installs');
 
 const APP_NAME = 'EyadVault';
 const APP_VERSION = require('./package.json').version;
@@ -85,6 +87,7 @@ const DEFAULT_STORE = () => ({
   preferredVersions: {},
   ratings: {},
   notes: {},
+  installJobs: [],
   epicFree: {
     autoClaim: true,
     refreshTokenEnc: '',
@@ -113,6 +116,21 @@ function loadStore() {
     if (!store.preferredVersions || typeof store.preferredVersions !== 'object' || Array.isArray(store.preferredVersions)) store.preferredVersions = {};
     if (!store.ratings || typeof store.ratings !== 'object' || Array.isArray(store.ratings)) store.ratings = {};
     if (!store.notes || typeof store.notes !== 'object' || Array.isArray(store.notes)) store.notes = {};
+    if (!Array.isArray(store.installJobs)) store.installJobs = [];
+    store.installJobs = store.installJobs
+      .filter((j) => j && typeof j === 'object' && j.key && (j.gameId || j.key))
+      .slice(0, 50)
+      .map((j) => ({
+        key: String(j.key),
+        gameId: String(j.gameId || j.key),
+        launcher: j.launcher ? String(j.launcher) : '',
+        title: cleanTitle(j.title || ''),
+        appId: j.appId != null ? Number(j.appId) || undefined : undefined,
+        appName: j.appName ? String(j.appName) : undefined,
+        namespace: j.namespace ? String(j.namespace) : undefined,
+        itemId: j.itemId ? String(j.itemId) : undefined,
+        startedAt: Number(j.startedAt) || Date.now(),
+      }));
     store.epicFree = { ...DEFAULT_STORE().epicFree, ...(store.epicFree || {}) };
     if (!store.epicFree.claimed || typeof store.epicFree.claimed !== 'object' || Array.isArray(store.epicFree.claimed)) store.epicFree.claimed = {};
   } catch {
@@ -742,6 +760,343 @@ function epicFreeSmokeFixture() {
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Live install progress                                                      */
+/* -------------------------------------------------------------------------- */
+
+let installsTracker = null;
+let installPollTimer = null;
+const epicDirSizeReader = installs.createCachedDirSize({ ttlMs: 4000 });
+
+function currentSteamRoot() {
+  const steam = rawScan && rawScan.accounts && rawScan.accounts.steam;
+  if (steam && steam.root) return steam.root;
+  const launcher = rawScan && Array.isArray(rawScan.launchers)
+    ? rawScan.launchers.find((l) => l && l.id === 'steam')
+    : null;
+  return (launcher && launcher.path) || '';
+}
+
+function currentEpicRoot() {
+  const local = rawScan && rawScan.localEpic;
+  if (local && local.root) return local.root;
+  try {
+    return epiclocal.findEpicDataRoot(process.env.LOCALAPPDATA || process.env.APPDATA || '');
+  } catch {
+    return '';
+  }
+}
+
+function resolveInstallTitle(item, job) {
+  const ids = [
+    item && item.gameId, item && item.key,
+    job && job.gameId, job && job.key,
+  ].filter(Boolean);
+  for (const id of ids) {
+    const g = gamesById.get(id);
+    if (g && g.title) return g.title;
+  }
+  if (item && item.title) return item.title;
+  if (job && job.title) return job.title;
+  const appName = String((item && item.appName) || (job && job.appName) || '').toLowerCase();
+  if (appName) {
+    const localGames = rawScan && rawScan.localEpic && Array.isArray(rawScan.localEpic.games)
+      ? rawScan.localEpic.games
+      : [];
+    const hit = localGames.find((g) => String((g && g.appName) || '').toLowerCase() === appName);
+    if (hit && hit.title) return hit.title;
+  }
+  return ids[0] ? String(ids[0]).replace(/^steam:/i, '').replace(/^epic:/i, '') : 'Unknown game';
+}
+
+function createInstallTracker() {
+  return new installs.InstallTracker({
+    scanSteam: () => {
+      const root = currentSteamRoot();
+      if (!root) return { active: [], installed: new Set() };
+      return installs.scanSteamInstallState({
+        steamRoot: root,
+        skipAppIds: STEAM_SKIP_APPIDS,
+        skipNameRe: STEAM_SKIP_RE,
+      });
+    },
+    scanEpic: () => {
+      const root = currentEpicRoot();
+      if (!root) return { active: [], installed: new Set() };
+      return installs.scanEpicInstallState({ root, dirSize: epicDirSizeReader });
+    },
+    getJobs: () => store.installJobs || [],
+    setJobs: (jobs) => {
+      store.installJobs = Array.isArray(jobs) ? jobs : [];
+      saveStore();
+    },
+    isGameInstalled: (gameId) => {
+      const g = gamesById.get(String(gameId || ''));
+      return Boolean(g && g.installed);
+    },
+    resolveTitle: (item, job) => resolveInstallTitle(item, job),
+  });
+}
+
+function pollInstallTracker() {
+  if (!installsTracker) return null;
+  let res = null;
+  try {
+    res = installsTracker.poll();
+  } catch (err) {
+    console.warn('[installs] poll failed:', err && err.message);
+    return null;
+  }
+  if (res && res.completedNow && res.completedNow.length) {
+    if (scanPromise) queueRefresh(1500);
+    else runScan().catch(() => {});
+  }
+  if (res && res.changed) broadcastInstallsState();
+  return res;
+}
+
+function startInstallPolling() {
+  if (SMOKE_MODE) return;
+  installsTracker = createInstallTracker();
+  pollInstallTracker();
+  installPollTimer = setInterval(() => {
+    if (!installsTracker) return;
+    pollInstallTracker();
+  }, 2000);
+  if (installPollTimer.unref) installPollTimer.unref();
+}
+
+function trackInstallJob(game) {
+  if (SMOKE_MODE || !game || !game.id) return '';
+  const launch = game.launch || {};
+  let job = null;
+  if (launch.type === 'steam' && (game.steamAppId || launch.appId)) {
+    const appId = Number(game.steamAppId || launch.appId) || 0;
+    if (!appId) return '';
+    job = {
+      key: `steam:${appId}`,
+      gameId: String(game.id).startsWith('steam:') ? game.id : `steam:${appId}`,
+      launcher: 'steam',
+      title: game.title || '',
+      appId,
+      startedAt: Date.now(),
+    };
+  } else if (launch.type === 'epic') {
+    const appName = String(launch.appName || game.epicAppName || String(game.id || '').replace(/^epic:/i, '') || '').trim();
+    if (!appName) return '';
+    job = {
+      key: `epic:${appName}`,
+      gameId: String(game.id).startsWith('epic:') ? game.id : `epic:${appName}`,
+      launcher: 'epic',
+      title: game.title || '',
+      appName,
+      namespace: launch.namespace || '',
+      itemId: launch.catalogItemId || '',
+      startedAt: Date.now(),
+    };
+  }
+  if (!job) return '';
+  if (!Array.isArray(store.installJobs)) store.installJobs = [];
+  const idx = store.installJobs.findIndex((j) => j && j.key === job.key);
+  if (idx >= 0) {
+    store.installJobs[idx] = {
+      ...store.installJobs[idx],
+      ...job,
+      startedAt: store.installJobs[idx].startedAt || job.startedAt,
+    };
+  } else {
+    store.installJobs.push(job);
+  }
+  saveStore();
+  pollInstallTracker();
+  return job.key;
+}
+
+function activeInstallForGame(game) {
+  if (!game) return null;
+  const ids = new Set([game.id].filter(Boolean));
+  if (Array.isArray(game.variants)) {
+    for (const v of game.variants) if (v && v.id) ids.add(v.id);
+  }
+  const items = installsTracker ? installsTracker.getState().items : [];
+  const live = items.find((it) => ids.has(it.gameId) || ids.has(it.key));
+  if (live) return live;
+  for (const job of store.installJobs || []) {
+    if (job && ids.has(job.gameId)) return { ...job, status: 'waiting', tracked: true };
+  }
+  return null;
+}
+
+function dismissInstallJob(key) {
+  const k = String(key || '');
+  if (!k) return { ok: false, error: 'No installation selected.' };
+  let removed = false;
+  if (Array.isArray(store.installJobs)) {
+    const before = store.installJobs.length;
+    store.installJobs = store.installJobs.filter((j) => !(j && j.key === k));
+    if (store.installJobs.length !== before) {
+      removed = true;
+      saveStore();
+    }
+  }
+  if (installsTracker && installsTracker.dismiss(k)) removed = true;
+  pollInstallTracker();
+  broadcastState();
+  return { ok: true, removed, state: getState() };
+}
+
+function findEpicLauncherExe() {
+  const launcher = rawScan && Array.isArray(rawScan.launchers)
+    ? rawScan.launchers.find((l) => l && l.id === 'epic')
+    : null;
+  const candidates = [];
+  if (launcher && launcher.path) candidates.push(launcher.path);
+  const local = process.env.LOCALAPPDATA || '';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  if (local) candidates.push(path.join(local, 'Epic Games', 'Launcher', 'EpicGamesLauncher.exe'));
+  candidates.push(
+    path.join(pf, 'Epic Games', 'Launcher', 'EpicGamesLauncher.exe'),
+    path.join(pf86, 'Epic Games', 'Launcher', 'EpicGamesLauncher.exe')
+  );
+  for (const p of candidates) {
+    if (p && isFileSync(p)) return p;
+  }
+  return '';
+}
+
+async function openInstallLauncher(key) {
+  const k = String(key || '');
+  if (!k) return { ok: false, error: 'No installation selected.' };
+  let launcher = '';
+  const items = installsTracker ? installsTracker.getState().items : [];
+  const item = items.find((it) => it && (it.key === k || it.gameId === k));
+  if (item && item.launcher) launcher = item.launcher;
+  if (!launcher) {
+    const job = (store.installJobs || []).find((j) => j && j.key === k);
+    if (job && job.launcher) launcher = job.launcher;
+  }
+  if (!launcher) launcher = /^steam:/i.test(k) ? 'steam' : /^epic:/i.test(k) ? 'epic' : '';
+  try {
+    if (launcher === 'steam') {
+      await shell.openExternal('steam://open/downloads');
+      return { ok: true, message: 'Opening downloads in Steam...' };
+    }
+    if (launcher === 'epic') {
+      const exe = findEpicLauncherExe();
+      if (exe) {
+        await openExeOrFile(exe);
+        return { ok: true, message: 'Opening Epic Games Launcher...' };
+      }
+      await shell.openExternal('com.epicgames.launcher://apps');
+      return { ok: true, message: 'Opening Epic Games Launcher...' };
+    }
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+  return { ok: false, error: 'No launcher is available for this installation.' };
+}
+
+function smokeInstallFixture() {
+  const now = Date.now();
+  const lib = library && Array.isArray(library.games) ? library.games : [];
+  const idFor = (title, fallback) => {
+    const hit = lib.find((g) => g && String(g.title || '').toLowerCase() === String(title).toLowerCase());
+    return hit ? hit.id : fallback;
+  };
+  const deadlock = idFor('Deadlock', 'steam:1422450');
+  const payday = idFor('PAYDAY 3', 'epic:00afc6ee6c3b4f78a72b4d4472fef355');
+  const firstLight = idFor('007 First Light', 'steam:3768760');
+  const inLib = (gameId) => lib.some((g) => g && g.id === gameId);
+  const base = {
+    updatedAt: now,
+    completed: [],
+    fixture: true,
+  };
+  return {
+    ...base,
+    items: [
+      {
+        key: deadlock,
+        gameId: deadlock,
+        launcher: 'steam',
+        title: 'Deadlock',
+        status: 'downloading',
+        basis: 'download',
+        doneBytes: 16800000000,
+        totalBytes: 39409559495,
+        progress: 0.4263,
+        speedBps: 48234496,
+        etaSeconds: 469,
+        startedAt: now - 8 * 60000,
+        tracked: true,
+        detected: true,
+        canDismiss: false,
+        updatedAt: now,
+        inLibrary: inLib(deadlock),
+      },
+      {
+        key: payday,
+        gameId: payday,
+        launcher: 'epic',
+        title: 'PAYDAY 3',
+        status: 'paused',
+        basis: 'epic-dir',
+        doneBytes: 2185459696,
+        totalBytes: 46149847275,
+        progress: 0.04735,
+        speedBps: 0,
+        etaSeconds: null,
+        startedAt: now - 15 * 60000,
+        tracked: false,
+        detected: true,
+        canDismiss: false,
+        updatedAt: now,
+        inLibrary: inLib(payday),
+      },
+      {
+        key: firstLight,
+        gameId: firstLight,
+        launcher: 'steam',
+        title: '007 First Light',
+        status: 'waiting',
+        basis: 'waiting',
+        doneBytes: null,
+        totalBytes: 0,
+        progress: null,
+        speedBps: null,
+        etaSeconds: null,
+        startedAt: now - 22000,
+        tracked: true,
+        detected: false,
+        canDismiss: true,
+        updatedAt: now,
+        inLibrary: inLib(firstLight),
+      },
+    ],
+  };
+}
+
+function buildInstallsState() {
+  if (SMOKE_MODE && process.env.GV_SMOKE_INSTALL_FIXTURE === '1') return smokeInstallFixture();
+  const base = installsTracker ? installsTracker.getState() : { items: [], completed: [], updatedAt: 0 };
+  const mapItem = (it) => {
+    if (!it) return it;
+    const title = it.title || resolveInstallTitle(it, null);
+    const inLibrary = Boolean((it.gameId && gamesById.get(it.gameId)) || (it.key && gamesById.get(it.key)));
+    return { ...it, title, inLibrary };
+  };
+  const completed = (base.completed || []).map((it) => mapItem({
+    ...it,
+    title: it.title || resolveInstallTitle(it, null),
+  }));
+  return {
+    items: (base.items || []).map(mapItem),
+    completed,
+    updatedAt: base.updatedAt || 0,
+  };
+}
+
 function getState() {
   const epicFree = sanitizeEpicFree();
   if (SMOKE_MODE && process.env.GV_SMOKE_EPIC_FREE_FIXTURE === '1') Object.assign(epicFree, epicFreeSmokeFixture());
@@ -749,6 +1104,7 @@ function getState() {
     library,
     settings: sanitizeSettings(),
     epicFree,
+    installs: buildInstallsState(),
     version: APP_VERSION,
     packaged: app.isPackaged,
   };
@@ -757,6 +1113,13 @@ function getState() {
 function broadcastState() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try { mainWindow.webContents.send('gv:state', getState()); } catch { /* ignore */ }
+}
+
+function broadcastInstallsState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send('gv:state', { installsOnly: true, installs: buildInstallsState() });
+  } catch { /* ignore */ }
 }
 
 async function refreshAfterStoreChange() {
@@ -1105,18 +1468,28 @@ async function launchGame(id) {
   try {
     if (launch.type === 'steam') {
       if (!game.installed) {
+        const active = activeInstallForGame(game);
+        if (active) {
+          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+        }
         await shell.openExternal(`steam://install/${launch.appId}`);
+        const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
       }
       await shell.openExternal(`steam://rungameid/${launch.appId}`);
       message = `Launching ${game.title}…`;
     } else if (launch.type === 'epic') {
       if (!game.installed) {
+        const active = activeInstallForGame(game);
+        if (active) {
+          return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+        }
         const url = game.installUrl || launch.installUrl || launch.url;
         await shell.openExternal(url);
+        const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
       }
       try {
         await shell.openExternal(launch.url);
@@ -1199,18 +1572,25 @@ async function installGame(id) {
   const game = gamesById.get(id);
   if (!game) return { ok: false, error: 'That game is no longer in your library.' };
   if (game.installed) return { ok: false, error: `${game.title} is already installed.` };
+  const active = activeInstallForGame(game);
+  if (active) {
+    return { ok: true, installing: true, message: `${game.title} is already being installed. Progress is shown in EyadVault.`, installKey: active.key || active.gameId };
+  }
   try {
-    if (game.launch && game.launch.type === 'steam' && game.steamAppId) {
-      await shell.openExternal(`steam://install/${game.steamAppId}`);
+    if (game.launch && game.launch.type === 'steam' && (game.steamAppId || game.launch.appId)) {
+      const appId = game.steamAppId || game.launch.appId;
+      await shell.openExternal(`steam://install/${appId}`);
+      const installKey = trackInstallJob(game);
       queueRefresh(9000);
-      return { ok: true, message: `Opening Steam to install ${game.title}…`, installOnly: true };
+      return { ok: true, message: `Opening Steam to install ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
     }
     if (game.launch && game.launch.type === 'epic') {
       const url = game.installUrl || game.launch.installUrl || (game.launch.installOnly ? game.launch.url : '');
       if (url) {
         await shell.openExternal(url);
+        const installKey = trackInstallJob(game);
         queueRefresh(9000);
-        return { ok: true, message: `Starting the installation of ${game.title}…`, installOnly: true };
+        return { ok: true, message: `Starting the installation of ${game.title}… Progress will show in EyadVault.`, installOnly: true, installKey };
       }
     }
     return { ok: false, error: 'This game can only be installed from its own launcher.' };
@@ -1535,6 +1915,8 @@ function registerIpc() {
 
   ipcMain.handle('gv:launch', async (_e, id) => launchGame(String(id || '')));
   ipcMain.handle('gv:install', async (_e, id) => installGame(String(id || '')));
+  ipcMain.handle('gv:install-dismiss', async (_e, key) => dismissInstallJob(String(key || '')));
+  ipcMain.handle('gv:install-open-launcher', async (_e, key) => openInstallLauncher(String(key || '')));
   ipcMain.handle('gv:uninstall', async (_e, id) => uninstallGame(String(id || '')));
   ipcMain.handle('gv:open-folder', async (_e, id) => openGameFolder(String(id || '')));
 
@@ -1746,6 +2128,7 @@ if (!gotLock) {
 
     if (store.startWithWindows) applyAutoStart(true);
 
+    startInstallPolling();
     createWindow();
     scheduleEpicFreeJobs();
 

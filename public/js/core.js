@@ -170,6 +170,170 @@
   }
   GV.fmtDateTime = fmtDateTime;
 
+  /* ------------------------------------------------------------------ */
+  /*  Install progress helpers                                           */
+  /* ------------------------------------------------------------------ */
+
+  function installState() {
+    const st = GV.state && GV.state.installs;
+    return st && typeof st === 'object' ? st : { items: [], completed: [] };
+  }
+  GV.installState = installState;
+
+  function installItems() {
+    const st = installState();
+    return Array.isArray(st.items) ? st.items : [];
+  }
+  GV.installItems = installItems;
+
+  function installCompleted() {
+    const st = installState();
+    return Array.isArray(st.completed) ? st.completed : [];
+  }
+  GV.installCompleted = installCompleted;
+
+  function installForGame(g) {
+    if (!g) return null;
+    const items = installItems();
+    if (!items.length) return null;
+    const ids = new Set();
+    if (g.id) ids.add(g.id);
+    if (g.groupKey) ids.add(g.groupKey);
+    if (Array.isArray(g.variants)) {
+      for (const v of g.variants) if (v && v.id) ids.add(v.id);
+    }
+    if (!ids.size) return null;
+    return items.find((it) => it && ((it.gameId && ids.has(it.gameId)) || (it.key && ids.has(it.key)))) || null;
+  }
+  GV.installForGame = installForGame;
+
+  function installPercent(item) {
+    if (!item) return null;
+    if (item.progress == null) return null;
+    const p = Number(item.progress);
+    if (!Number.isFinite(p)) return null;
+    return Math.max(0, Math.min(100, Math.round(p * 100)));
+  }
+  GV.installPercent = installPercent;
+
+  const INSTALL_STATUS_LABELS = {
+    waiting: 'Waiting for launcher',
+    downloading: 'Downloading',
+    paused: 'Paused',
+    preparing: 'Preparing',
+    verifying: 'Verifying files',
+    finalizing: 'Finalizing',
+    queued: 'Queued',
+    installing: 'Installing',
+    completed: 'Installed',
+  };
+
+  function installStatusLabel(item) {
+    return INSTALL_STATUS_LABELS[(item && item.status) || ''] || 'Installing';
+  }
+  GV.installStatusLabel = installStatusLabel;
+
+  function fmtEta(seconds) {
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s <= 0) return '';
+    if (s < 45) return 'less than a minute left';
+    const mins = Math.round(s / 60);
+    if (mins < 60) return `about ${mins} min left`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `about ${h} hr ${m} min left` : `about ${h} hr left`;
+  }
+  GV.fmtEta = fmtEta;
+
+  function fmtSpeed(bps) {
+    const v = Number(bps);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    return `${fmtBytes(v)}/s`;
+  }
+  GV.fmtSpeed = fmtSpeed;
+
+  function installEtaText(item) {
+    if (!item) return '';
+    if (item.status === 'waiting') return 'Waiting for launcher';
+    if (item.status === 'paused') return 'Paused';
+    if (item.status === 'preparing' || item.status === 'queued') return installStatusLabel(item);
+    if (item.etaSeconds) return fmtEta(item.etaSeconds);
+    if (item.status === 'downloading') {
+      if (item.speedBps == null) return 'Estimating time left';
+      if (Number(item.speedBps) <= 0) return 'Stalled';
+    }
+    if (item.status === 'finalizing' && item.speedBps == null) return 'Finalizing';
+    return '';
+  }
+  GV.installEtaText = installEtaText;
+
+  function installStatusSentence(item) {
+    if (!item) return '';
+    const pct = installPercent(item);
+    switch (item.status) {
+      case 'waiting':
+        return 'Confirm the install in the launcher to start the download.';
+      case 'paused':
+        return pct != null ? `Download paused at ${pct}%. Resume it in the launcher.` : 'Download paused. Resume it in the launcher.';
+      case 'verifying':
+        return 'Checking game files before installation continues.';
+      case 'preparing':
+        return 'Getting the download ready...';
+      case 'finalizing':
+        return 'Writing and finalizing game files...';
+      case 'queued':
+        return 'Waiting its turn in the download queue.';
+      case 'downloading':
+        if (item.speedBps == null) return 'Measuring download speed...';
+        if (Number(item.speedBps) <= 0) return 'Waiting for data from the launcher...';
+        return '';
+      default:
+        return '';
+    }
+  }
+  GV.installStatusSentence = installStatusSentence;
+
+  function installMetricsText(item) {
+    if (!item) return '';
+    const bits = [];
+    if (item.totalBytes > 0 && item.doneBytes != null) bits.push(`${fmtBytes(item.doneBytes)} of ${fmtBytes(item.totalBytes)}`);
+    else if (item.totalBytes > 0) bits.push(fmtBytes(item.totalBytes));
+    else if (item.doneBytes > 0) bits.push(fmtBytes(item.doneBytes));
+    if (item.speedBps > 0) bits.push(fmtSpeed(item.speedBps));
+    const eta = installEtaText(item);
+    if (eta && item.status !== 'waiting') bits.push(eta);
+    return bits.join(' \u00B7 ');
+  }
+  GV.installMetricsText = installMetricsText;
+
+  function installSummary() {
+    const items = installItems();
+    if (!items.length) return null;
+    const withProgress = items.filter((it) => installPercent(it) != null);
+    const percent = withProgress.length
+      ? Math.round(withProgress.reduce((sum, it) => sum + installPercent(it), 0) / withProgress.length)
+      : null;
+    let etaSeconds = 0;
+    let etaCount = 0;
+    for (const it of items) {
+      if (it && it.status !== 'paused' && it.status !== 'waiting' && Number(it.etaSeconds) > 0) {
+        etaSeconds += Number(it.etaSeconds);
+        etaCount += 1;
+      }
+    }
+    return {
+      count: items.length,
+      active: items.filter((it) => it.status !== 'paused' && it.status !== 'waiting').length,
+      paused: items.filter((it) => it.status === 'paused').length,
+      waiting: items.filter((it) => it.status === 'waiting').length,
+      percent,
+      etaSeconds: etaCount ? etaSeconds : null,
+      doneBytes: items.reduce((sum, it) => sum + (Number(it.doneBytes) || 0), 0),
+      totalBytes: items.reduce((sum, it) => sum + (Number(it.totalBytes) || 0), 0),
+    };
+  }
+  GV.installSummary = installSummary;
+
   function todayLabel(ts) {
     const t = Number(ts) || 0;
     if (!t) return '';
@@ -600,8 +764,34 @@
   /*  State updates                                                      */
   /* ------------------------------------------------------------------ */
 
+  function notifyInstallCompletions(prev, next) {
+    if (!prev || !next) return;
+    const seen = new Set(
+      (((prev.installs && prev.installs.completed) || [])).map((c) => `${c.key}:${c.completedAt}`)
+    );
+    const fresh = ((next.installs && next.installs.completed) || [])
+      .filter((c) => c && !seen.has(`${c.key}:${c.completedAt}`));
+    for (const c of fresh) {
+      if (c.title) toast('ok', `${c.title} finished installing.`, { ttl: 5200 });
+    }
+  }
+
   function setState(next) {
     if (!next || typeof next !== 'object') return;
+    const prev = GV.state;
+    if (next.installsOnly) {
+      if (!prev) return;
+      const merged = {
+        ...prev,
+        installs: next.installs || { items: [], completed: [], updatedAt: 0 },
+      };
+      notifyInstallCompletions(prev, merged);
+      GV.state = merged;
+      if (GV.refreshInstallUI) GV.refreshInstallUI();
+      else scheduleRender();
+      return;
+    }
+    notifyInstallCompletions(prev, next);
     GV.state = next;
     scheduleRender();
   }

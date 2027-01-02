@@ -23,6 +23,8 @@
       GV.updateSettingsModal();
     } else if (ui.modal === 'epic-free') {
       GV.renderModal();
+    } else if (ui.modal === 'installs') {
+      GV.renderModal();
     }
   }
   GV.renderAll = renderAll;
@@ -45,18 +47,36 @@
   }
 
   async function launchOrInstall(game) {
-    if (!game || GV.launchBusy.has(game.id)) return;
+    if (!game) return;
+    const installing = GV.installForGame ? GV.installForGame(game) : null;
+    if (installing) {
+      if (GV.openInstalls) GV.openInstalls();
+      return;
+    }
+    if (GV.launchBusy.has(game.id)) return;
     GV.launchBusy.add(game.id);
     try {
       if (!game.installed && game.canInstall) {
         const res = await API.install(game.id);
-        if (res && res.ok) toast('info', res.message || `Starting the installation of ${game.title}... EyadVault refreshes when it finishes.`, { ttl: 5200 });
-        else toast('err', (res && res.error) || 'Could not start the installation.');
+        if (res && res.ok) {
+          toast('info', res.message || `Starting the installation of ${game.title}... Progress will show in EyadVault.`, { ttl: 5200 });
+          if (res.installing && GV.openInstalls) GV.openInstalls();
+        } else {
+          toast('err', (res && res.error) || 'Could not start the installation.');
+        }
         return;
       }
       const res = await API.launch(game.id);
-      if (res && res.ok) toast('ok', res.message || `Launching ${game.title}...`);
-      else toast('err', (res && res.error) || `Could not launch ${game.title}.`);
+      if (res && res.ok) {
+        if (res.installing) {
+          toast('info', res.message || `${game.title} is already installing.`, { ttl: 4200 });
+          if (GV.openInstalls) GV.openInstalls();
+        } else {
+          toast('ok', res.message || `Launching ${game.title}...`);
+        }
+      } else {
+        toast('err', (res && res.error) || `Could not launch ${game.title}.`);
+      }
     } catch (err) {
       toast('err', 'Could not launch the game: ' + ((err && err.message) || err));
     } finally {
@@ -119,6 +139,32 @@
       if (!res || !res.ok) toast('err', (res && res.error) || 'Could not open the game folder.');
     } catch (err) {
       toast('err', 'Could not open the game folder.');
+    }
+  }
+
+  async function dismissInstall(key) {
+    if (!key) return;
+    try {
+      const res = await API.installDismiss(key);
+      if (res && res.state) setState(res.state);
+      if (res && res.ok) toast('info', 'Removed from your install list. The launcher was not changed.', { ttl: 3400 });
+      else toast('err', (res && res.error) || 'Could not dismiss that installation.');
+    } catch (err) {
+      toast('err', 'Could not dismiss that installation.');
+    }
+  }
+
+  async function openInstallLauncher(key) {
+    if (!key) return;
+    try {
+      const res = await API.openInstallLauncher(key);
+      if (res && res.ok) {
+        if (res.message) toast('info', res.message, { ttl: 2600 });
+      } else {
+        toast('err', (res && res.error) || 'Could not open the launcher.');
+      }
+    } catch (err) {
+      toast('err', 'Could not open the launcher.');
     }
   }
 
@@ -532,6 +578,9 @@
         break;
       case 'open-add': GV.openAdd(); break;
       case 'open-settings': GV.openSettings(); break;
+      case 'open-installs': if (GV.openInstalls) GV.openInstalls(); break;
+      case 'install-dismiss': dismissInstall(target.dataset.key || id); break;
+      case 'install-open-launcher': openInstallLauncher(target.dataset.key || id); break;
       case 'open-epic-free': GV.openEpicFree(); break;
       case 'epic-connect': epicConnect(); break;
       case 'epic-disconnect': epicDisconnect(); break;
@@ -627,6 +676,8 @@
     $('#search-clear').addEventListener('click', clearSearch);
     $('#btn-palette').addEventListener('click', () => GV.openPalette(''));
     $('#btn-stats').addEventListener('click', () => GV.openStats());
+    const installsBtn = $('#btn-installs');
+    if (installsBtn) installsBtn.addEventListener('click', () => { if (GV.openInstalls) GV.openInstalls(); });
 
     $('#sort').addEventListener('change', (e) => {
       ui.sort = e.target.value;
@@ -812,6 +863,21 @@
     await delay(120);
   }
 
+  async function simulateInstallTick() {
+    const items = GV.installItems ? GV.installItems() : [];
+    const it = items.find((x) => x && x.progress != null && x.status === 'downloading');
+    if (!it) return;
+    const nextProgress = Math.min(0.92, Number(it.progress) + 0.04);
+    const nextInstalls = {
+      ...(GV.state.installs || {}),
+      items: items.map((x) => (x.key === it.key
+        ? { ...x, progress: nextProgress, doneBytes: Math.round((Number(x.totalBytes) || 0) * nextProgress), etaSeconds: 412, updatedAt: Date.now() }
+        : x)),
+    };
+    setState({ installsOnly: true, installs: nextInstalls });
+    await delay(220);
+  }
+
   async function runSmoke(action) {
     await delay(200);
     if (action === 'detail') {
@@ -879,6 +945,34 @@
     } else if (action === 'epic-free') {
       GV.openEpicFree();
       await delay(250);
+    } else if (action === 'installs') {
+      if (GV.openInstalls) GV.openInstalls();
+      await delay(300);
+      await simulateInstallTick();
+    } else if (action === 'installing') {
+      ui.view = 'focus';
+      ui.filter = 'all';
+      const items = GV.installItems ? GV.installItems() : [];
+      const first = items[0];
+      if (first) {
+        const target = GV.mergedGameForId(first.gameId) || GV.mergedGameForId(first.key);
+        if (target) {
+          ui.focusKey = target.groupKey;
+          GV.ensureDetails(target);
+        }
+      }
+      renderAll();
+      await delay(200);
+      await simulateInstallTick();
+    } else if (action === 'install-detail') {
+      const items = GV.installItems ? GV.installItems() : [];
+      const first = items[0];
+      const target = first ? (GV.mergedGameForId(first.gameId) || GV.mergedGameForId(first.key)) : null;
+      if (target) {
+        GV.openDetail(target.id);
+        await waitDetailsFor(target.id, 4500);
+        await simulateInstallTick();
+      }
     } else if (action === 'epic-free-settings') {
       GV.openSettings();
       await delay(250);
@@ -947,6 +1041,10 @@
           rating: detailGame ? detailGame.rating : (focusGame ? focusGame.rating : 0),
           noteLength: detailGame ? String(detailGame.note || '').length : (focusGame ? String(focusGame.note || '').length : 0),
           screenshots: document.querySelectorAll('.shot-card:not(.shot-more)').length,
+          installs: (GV.state && GV.state.installs && Array.isArray(GV.state.installs.items)) ? GV.state.installs.items.length : 0,
+          installCards: document.querySelectorAll('.install-card').length,
+          installStrip: Boolean(document.querySelector('.install-strip')),
+          installPill: Boolean(document.getElementById('btn-installs') && !document.getElementById('btn-installs').hidden),
           freeGames: (GV.state && GV.state.epicFree && Array.isArray(GV.state.epicFree.entries)) ? GV.state.epicFree.entries.length : 0,
           gridGroups: document.querySelectorAll('.poster-group').length,
           paletteRows: document.querySelectorAll('.palette-row').length,
@@ -982,7 +1080,9 @@
     renderAll();
 
     API.onState((next) => {
-      if (next && next.library !== undefined) setState(next);
+      if (!next) return;
+      if (next.installsOnly) setState(next);
+      else if (next.library !== undefined) setState(next);
     });
 
     const needScan = !s.library || !s.settings || s.settings.scanOnStartup !== false;

@@ -4,10 +4,12 @@
 
   const GV = window.GV;
   const {
-    $, svg, esc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, todayLabel, initials,
+    $, $$, svg, esc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, todayLabel, initials,
     firstLetter, plural, lcInfo, installLabel, visibleBase, filteredGames, pickHero, sortList,
     filterLabel, hydrateImages, bindAvatars, NAV_ITEMS, imgSrc, ensureDetails, gameNote,
     titleKey, mergedGameForKey, mergedGameForId,
+    fmtEta, installItems, installForGame, installStatusLabel, installPercent, installEtaText,
+    installSummary, installStatusSentence, installMetricsText,
   } = GV;
 
   function avatarHTML(name, url, extraCls) {
@@ -36,6 +38,140 @@
       + '</span>';
   }
   GV.artFallbackHTML = artFallbackHTML;
+
+  /* ================================================================== */
+  /*  Install progress pieces                                            */
+  /* ================================================================== */
+
+  function installLabelForPill(item) {
+    if (!item) return '';
+    const pct = installPercent(item);
+    if (item.status === 'waiting') return 'Waiting';
+    if (item.status === 'paused') return pct != null ? `Paused ${pct}%` : 'Paused';
+    if (pct != null) return `${installStatusLabel(item)} ${pct}%`;
+    return installStatusLabel(item);
+  }
+  GV.installLabelForPill = installLabelForPill;
+
+  function installProgressHTML(item, extraClass) {
+    const pct = installPercent(item);
+    const paused = item && item.status === 'paused';
+    return `<div class="install-progress${pct == null ? ' indeterminate' : ''}${paused ? ' paused' : ''}${extraClass ? ` ${extraClass}` : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100"${pct != null ? ` aria-valuenow="${pct}"` : ''}>`
+      + `<span style="width:${pct != null ? pct : 35}%"></span></div>`;
+  }
+  GV.installProgressHTML = installProgressHTML;
+
+  function installMiniHTML(item) {
+    if (!item) return '';
+    const pct = installPercent(item);
+    const status = installStatusLabel(item);
+    const sentence = installStatusSentence(item);
+    const metrics = installMetricsText(item);
+    const paused = item.status === 'paused';
+    return `<div class="install-mini" data-install-key="${esc(item.key || '')}">`
+      + '<div class="install-mini-head">'
+      + `<span class="install-live"><span class="install-pulse${paused ? ' paused' : ''}"></span>${esc(status)}</span>`
+      + `<span class="install-mini-pct">${pct != null ? `${pct}%` : '<span class="spinner sm"></span>'}</span>`
+      + '</div>'
+      + installProgressHTML(item)
+      + ((metrics || sentence)
+        ? `<div class="install-mini-foot">${metrics ? `<span>${esc(metrics)}</span>` : ''}${sentence ? `<span class="install-hint">${esc(sentence)}</span>` : ''}</div>`
+        : '')
+      + '</div>';
+  }
+  GV.installMiniHTML = installMiniHTML;
+
+  function installStripData() {
+    const items = installItems();
+    if (!items.length) return null;
+    const sum = installSummary();
+    const pct = sum.percent;
+    const eta = sum.etaSeconds ? fmtEta(sum.etaSeconds) : '';
+    const names = items.slice(0, 3).map((it) => {
+      const p = installPercent(it);
+      const bit = it.status === 'waiting'
+        ? 'Waiting'
+        : it.status === 'paused'
+          ? (p != null ? `${p}% paused` : 'Paused')
+          : p != null ? `${p}%` : installStatusLabel(it);
+      return `${it.title || 'Game'} ${bit}`;
+    }).join('  \u2022  ');
+    const title = items.length === 1 ? (items[0].title || 'Installing') : `${items.length} games installing`;
+    const detailBits = [];
+    if (items.length === 1) {
+      detailBits.push(installStatusLabel(items[0]));
+      if (pct != null) detailBits.push(`${pct}%`);
+      if (eta) detailBits.push(eta);
+    } else {
+      if (pct != null) detailBits.push(`${pct}% overall`);
+      if (eta) detailBits.push(eta);
+      if (sum.paused) detailBits.push(`${sum.paused} paused`);
+      if (sum.waiting) detailBits.push(`${sum.waiting} waiting`);
+    }
+    return {
+      items,
+      sum,
+      pct,
+      title,
+      detail: detailBits.join(' \u00B7 '),
+      sub: `${names}${items.length > 3 ? `   +${items.length - 3} more` : ''}`,
+    };
+  }
+
+  function installStripHTML() {
+    const data = installStripData();
+    if (!data) return '';
+    const { items, sum, pct } = data;
+    return '<section class="install-strip glass-card" aria-label="Installing games">'
+      + `<span class="install-strip-ico${sum.paused && !sum.active ? ' paused' : ''}">${svg('download')}</span>`
+      + '<div class="install-strip-main">'
+      + `<div class="install-strip-head"><strong>${esc(data.title)}</strong><span>${esc(data.detail)}</span></div>`
+      + installProgressHTML({ progress: sum.percent != null ? sum.percent / 100 : null, status: items.length && sum.paused === items.length ? 'paused' : '' })
+      + `<div class="install-strip-sub">${esc(data.sub)}</div>`
+      + '</div>'
+      + `<button class="btn btn-glass btn-sm install-strip-btn" type="button" data-action="open-installs">${svg('arrowRight')}View progress</button>`
+      + '</section>';
+  }
+  GV.installStripHTML = installStripHTML;
+
+  function renderInstallPill() {
+    const btn = $('#btn-installs');
+    if (!btn) return;
+    const items = installItems();
+    if (!items.length) {
+      btn.hidden = true;
+      btn.innerHTML = '';
+      btn.removeAttribute('title');
+      return;
+    }
+    const sum = installSummary();
+    btn.hidden = false;
+    let label;
+    let detail;
+    if (items.length === 1) {
+      const it = items[0];
+      label = it.title || 'Installing';
+      const pct = installPercent(it);
+      const eta = installEtaText(it);
+      const status = installStatusLabel(it);
+      detail = pct != null
+        ? `${pct}%${eta && eta !== status ? ` \u00B7 ${eta}` : ''}`
+        : (eta || status);
+    } else {
+      label = `${items.length} installing`;
+      const parts = [];
+      if (sum.percent != null) parts.push(`${sum.percent}%`);
+      if (sum.etaSeconds) parts.push(fmtEta(sum.etaSeconds));
+      detail = parts.join(' \u00B7 ') || `${sum.count} in progress`;
+    }
+    btn.innerHTML = `<span class="ip-ico">${svg('download')}</span>`
+      + `<span class="ip-text"><span class="ip-label">${esc(label)}</span><span class="ip-detail">${esc(detail)}</span></span>`
+      + `<span class="ip-bar" aria-hidden="true"><span style="width:${sum.percent != null ? sum.percent : 35}%"></span></span>`;
+    btn.classList.toggle('indeterminate', sum.percent == null);
+    btn.title = items.length === 1
+      ? `${label} - ${installStatusLabel(items[0])}${items[0].etaSeconds ? ` - ${fmtEta(items[0].etaSeconds)}` : ''}`
+      : `${items.length} installs in progress`;
+  }
 
   /* ================================================================== */
   /*  Ambient background                                                 */
@@ -166,6 +302,7 @@
     const hasText = Boolean(ui.search);
     if (clear) clear.hidden = !hasText;
     if (box) box.classList.toggle('has-text', hasText);
+    renderInstallPill();
   }
 
   /* ================================================================== */
@@ -177,10 +314,21 @@
   }
 
   function statusInlineHTML(g) {
+    const inst = GV.installForGame(g);
+    if (inst) {
+      return `<span class="status-inline installing"><span class="dot"></span>${esc(installLabelForPill(inst))}</span>`;
+    }
     return `<span class="status-inline ${g.installed ? 'on' : 'off'}"><span class="dot"></span>${g.installed ? 'Installed' : 'Not installed'}</span>`;
   }
 
   function posterSub(g) {
+    const inst = GV.installForGame(g);
+    if (inst) {
+      const pct = installPercent(inst);
+      if (inst.status === 'waiting') return 'Waiting for launcher';
+      if (inst.status === 'paused') return pct != null ? `Paused · ${pct}%` : 'Paused';
+      return pct != null ? `Installing · ${pct}%` : installStatusLabel(inst);
+    }
     if (!g.installed) return 'Not installed';
     if (g.playtimeMinutes) return `${fmtPlaytime(g.playtimeMinutes)} played`;
     if (g.sizeBytes) return fmtBytes(g.sizeBytes);
@@ -188,12 +336,24 @@
   }
 
   function shelfSub(g) {
+    const inst = GV.installForGame(g);
+    if (inst) {
+      const pct = installPercent(inst);
+      return pct != null ? `${pct}%` : (inst.status === 'waiting' ? 'Waiting' : installStatusLabel(inst));
+    }
     if (!g.installed) return 'Not installed';
     if (g.playtimeMinutes) return fmtPlaytime(g.playtimeMinutes);
     return 'Installed';
   }
 
   function listSub(g) {
+    const inst = GV.installForGame(g);
+    if (inst) {
+      const pct = installPercent(inst);
+      if (inst.status === 'waiting') return 'Waiting for launcher';
+      if (inst.status === 'paused') return pct != null ? `Paused · ${pct}%` : 'Paused';
+      return pct != null ? `Installing · ${pct}%` : installStatusLabel(inst);
+    }
     const bits = [];
     if (g.versionCount > 1) bits.push(`${g.versionCount} versions`);
     if (g.launches) bits.push(`${g.launches} ${plural(g.launches, 'launch', 'launches')}`);
@@ -336,7 +496,7 @@
   function shelfCardHTML(g, active) {
     const lc = lcInfo(g.launcher);
     return `<button class="shelf-card${active ? ' active' : ''}" type="button" data-action="focus-select" data-id="${esc(g.id)}" aria-pressed="${active ? 'true' : 'false'}" aria-label="${esc(g.title)}">`
-      + `<span class="shelf-cover${g.installed ? '' : ' is-uninstalled'}" style="--lc:${esc(lc.color)}">`
+      + `<span class="shelf-cover${g.installed || GV.installForGame(g) ? '' : ' is-uninstalled'}" style="--lc:${esc(lc.color)}">`
       + `<img class="shelf-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">`
       + artFallbackHTML(g, lc, false)
       + (g.versionCount > 1 ? `<span class="shelf-versions">${g.versionCount}</span>` : '')
@@ -358,6 +518,7 @@
   function focusDetailsRowsHTML(g, d, loading) {
     const pending = loading && !d ? '<span class="meta-loading">...</span>' : '';
     const join = (arr) => (Array.isArray(arr) && arr.length ? esc(arr.slice(0, 3).join(', ')) : '');
+    const inst = installForGame(g);
     const rows = [
       ['Developer', join(d && d.developers) || pending || '-'],
       ['Publisher', join(d && d.publishers) || pending || '-'],
@@ -365,10 +526,29 @@
       ['Genres', join(d && d.genres) || pending || '-'],
       ['Playtime', g.playtimeMinutes ? esc(fmtPlaytime(g.playtimeMinutes)) : '-'],
       ['Last played', g.lastPlayed ? esc(timeAgo(g.lastPlayed)) : 'Never'],
-      ['Size on disk', g.sizeBytes ? esc(fmtBytes(g.sizeBytes)) : '-'],
-      ['Status', g.installed ? 'Installed' : 'Not installed'],
+      ['Size on disk', g.sizeBytes ? esc(fmtBytes(g.sizeBytes)) : (inst && inst.totalBytes ? esc(fmtBytes(inst.totalBytes)) : '-')],
+      ['Status', esc(inst ? installLabelForPill(inst) : (g.installed ? 'Installed' : 'Not installed'))],
     ];
     return rows.map(([k, v]) => `<div class="detail-fact"><span class="fact-k">${esc(k)}</span><span class="fact-v">${v}</span></div>`).join('');
+  }
+
+  function focusStatusPillHTML(g, inst) {
+    if (inst) {
+      return `<span class="status-pill installing"><span class="dot"></span>${esc(installLabelForPill(inst))}</span>`;
+    }
+    return g.installed
+      ? `<span class="status-pill on"><span class="dot"></span>Installed</span>`
+      : `<span class="status-pill off"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`;
+  }
+
+  function focusActionButtonHTML(g, inst) {
+    if (inst) {
+      const pct = installPercent(inst);
+      return `<button class="btn btn-play btn-installing" type="button" data-action="open-installs" style="--p:${pct != null ? pct : 0}%" title="Open install progress">${svg(inst.status === 'paused' ? 'pause' : 'download')}<span>${esc(pct != null ? `${inst.status === 'paused' ? 'Paused' : 'Installing'} \u00B7 ${pct}%` : installStatusLabel(inst))}</span></button>`;
+    }
+    const icon = playActionIcon(g);
+    const label = g.installed ? 'Play now' : (g.canInstall ? installLabel(g) : 'Play now');
+    return `<button class="btn btn-play" type="button" data-action="play" data-id="${esc(g.id)}">${svg(icon, icon === 'play' ? 'ico-play' : '')}${esc(label)}</button>`;
   }
 
   function versionsSideHTML(g) {
@@ -385,20 +565,20 @@
     const ui = GV.ui;
     const d = ui.details[g.id];
     const loading = Boolean(ui.detailLoading[g.id]);
-    const icon = playActionIcon(g);
-    const playLabel = g.installed ? 'Play now' : (g.canInstall ? installLabel(g) : 'Play now');
+    const inst = installForGame(g);
     const metaParts = [];
     if (d && !d.error) {
       if (Array.isArray(d.developers) && d.developers.length) metaParts.push(d.developers[0]);
       if (Array.isArray(d.genres) && d.genres.length) metaParts.push(d.genres.slice(0, 2).join(' / '));
       if (d.releaseDate) metaParts.push(d.releaseDate);
     }
-    if (!metaParts.length) metaParts.push(g.installed ? 'Installed and ready to play' : 'Owned and ready to install');
+    if (!metaParts.length) {
+      if (inst) metaParts.push(installEtaText(inst) || installStatusSentence(inst) || 'Installation in progress');
+      else metaParts.push(g.installed ? 'Installed and ready to play' : 'Owned and ready to install');
+    }
     const key = gameKeyOf(g);
     const noteVal = noteValueFor(g);
-    const statusPill = g.installed
-      ? `<span class="status-pill on"><span class="dot"></span>Installed</span>`
-      : `<span class="status-pill off"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`;
+    const statusPill = focusStatusPillHTML(g, inst);
     const versionPill = g.versionCount > 1
       ? `<button class="soft-pill pill-btn" type="button" data-action="detail" data-id="${esc(g.id)}">${svg('layers')}${g.versionCount} versions</button>`
       : '';
@@ -422,13 +602,15 @@
       + '</header>'
       + '<div class="workspace-grid">'
       + '<div class="workspace-cover-col">'
-      + `<div class="focus-cover${g.installed ? '' : ' is-uninstalled'}" style="--lc:${esc(lc.color)}">`
+      + `<div class="focus-cover${g.installed || inst ? '' : ' is-uninstalled'}" style="--lc:${esc(lc.color)}">`
       + `<img class="cover-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">`
       + artFallbackHTML(g, lc, true)
       + (g.versionCount > 1 ? `<span class="cover-badge">${svg('layers')}${g.versionCount}</span>` : '')
       + '</div>'
-      + `<div class="focus-actions"><button class="btn btn-play" type="button" data-action="play" data-id="${esc(g.id)}">${svg(icon, icon === 'play' ? 'ico-play' : '')}${esc(playLabel)}</button>`
+      + `<div class="focus-actions">`
+      + focusActionButtonHTML(g, inst)
       + `<div class="focus-tools">${tools}</div></div>`
+      + (inst ? `<div class="focus-install-slot">${installMiniHTML(inst)}</div>` : '')
       + `<section class="glass-card rating-card"><div class="card-head"><span class="card-label">Your rating</span><span class="card-value">${g.rating ? `${g.rating} / 5` : 'Not rated'}</span></div>`
       + ratingStarsHTML(g, true)
       + '</section>'
@@ -483,16 +665,20 @@
   function posterCardHTML(g) {
     const lc = lcInfo(g.launcher);
     const icon = playActionIcon(g);
+    const inst = installForGame(g);
     const label = g.installed ? `Play ${g.title}` : (g.canInstall ? `Install ${g.title}` : `Play ${g.title}`);
     const versions = g.versionCount > 1
       ? `<span class="poster-versions">${svg('layers')}${g.versionCount}</span>`
       : '';
-    return `<div class="poster-card${g.installed ? '' : ' is-uninstalled'}" tabindex="0" role="button" data-action="detail" data-id="${esc(g.id)}" aria-label="${esc(g.title)}">`
+    const stateBadge = inst
+      ? `<span class="poster-state installing">${esc(installLabelForPill(inst))}</span>`
+      : (g.installed ? '' : '<span class="poster-state">Not installed</span>');
+    return `<div class="poster-card${inst ? ' is-installing' : (g.installed ? '' : ' is-uninstalled')}" tabindex="0" role="button" data-action="detail" data-id="${esc(g.id)}" aria-label="${esc(g.title)}">`
       + `<div class="poster-media" style="--lc:${esc(lc.color)}">`
       + `<img class="poster-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">`
       + artFallbackHTML(g, lc, true)
       + versions
-      + (g.installed ? '' : '<span class="poster-state">Not installed</span>')
+      + stateBadge
       + `<div class="poster-hover">`
       + `<button class="poster-fav${g.favorite ? ' is-fav' : ''}" type="button" data-action="fav" data-id="${esc(g.id)}" title="${g.favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="Toggle favorite" aria-pressed="${g.favorite ? 'true' : 'false'}">${svg(g.favorite ? 'heartFill' : 'heart')}</button>`
       + `<button class="poster-play" type="button" data-action="play" data-id="${esc(g.id)}" title="${esc(label)}" aria-label="${esc(label)}">${svg(icon, icon === 'play' ? 'ico-play' : '')}</button>`
@@ -526,13 +712,14 @@
   function listRowHTML(g) {
     const lc = lcInfo(g.launcher);
     const icon = playActionIcon(g);
+    const inst = installForGame(g);
     const label = g.installed ? `Play ${g.title}` : (g.canInstall ? `Install ${g.title}` : `Play ${g.title}`);
     const d = GV.ui.details[g.id];
     const genre = d && Array.isArray(d.genres) && d.genres.length ? d.genres.slice(0, 2).join(', ') : '-';
     const playtime = g.playtimeMinutes ? fmtPlaytime(g.playtimeMinutes) : '-';
     const size = g.sizeBytes ? fmtBytes(g.sizeBytes) : '-';
     const versionTag = g.versionCount > 1 ? `<span class="list-version">${svg('layers')}${g.versionCount}</span>` : '';
-    return `<div class="list-row${g.installed ? '' : ' is-uninstalled'}" tabindex="0" role="button" data-action="detail" data-id="${esc(g.id)}" aria-label="${esc(g.title)}">`
+    return `<div class="list-row${inst ? ' is-installing' : (g.installed ? '' : ' is-uninstalled')}" tabindex="0" role="button" data-action="detail" data-id="${esc(g.id)}" aria-label="${esc(g.title)}">`
       + `<div class="list-game">`
       + `<div class="list-thumb" style="--lc:${esc(lc.color)}"><img class="thumb-img" data-img="cover" data-id="${esc(g.id)}" alt="" draggable="false">${artFallbackHTML(g, lc, false)}</div>`
       + `<div class="list-main"><div class="list-name">${esc(g.title)}${versionTag}</div><div class="list-sub">${esc(listSub(g))}</div></div>`
@@ -605,7 +792,7 @@
   }
 
   function emptyVaultHTML() {
-    return '<div class="content-inner"><div class="empty-state">'
+    return '<div class="content-inner">' + installStripHTML() + '<div class="empty-state">'
       + `<div class="empty-orb">${svg('library')}</div>`
       + '<h2 class="empty-title">Your vault is waiting</h2>'
       + '<p class="empty-text">We could not find any games yet. Add a game or shortcut by hand, or rescan after installing something new. Games installed on this PC are detected automatically.</p>'
@@ -683,11 +870,11 @@
 
     if (ui.view === 'focus') {
       if (!games.length) {
-        content.innerHTML = `<div class="content-inner">${emptyFilterHTML(q)}</div>`;
+        content.innerHTML = `<div class="content-inner">${installStripHTML()}${emptyFilterHTML(q)}</div>`;
         updateAmbient(null);
         return;
       }
-      content.innerHTML = `<div class="content-inner focus-inner">${renderFocusView(games)}</div>`;
+      content.innerHTML = `<div class="content-inner focus-inner">${installStripHTML()}${renderFocusView(games)}</div>`;
       hydrateImages(content);
       return;
     }
@@ -700,9 +887,136 @@
     else if (ui.view === 'list') body = renderListView(games);
     else body = renderGridView(games);
 
-    content.innerHTML = `<div class="content-inner browse-inner">${browseHeaderHTML(games, q)}<div class="browse-view">${body}</div></div>`;
+    content.innerHTML = `<div class="content-inner browse-inner">${installStripHTML()}${browseHeaderHTML(games, q)}<div class="browse-view">${body}</div></div>`;
     hydrateImages(content);
   }
+
+  function refreshInstallUI() {
+    if (!GV.state || !GV.state.library) return;
+    renderTopbarState();
+
+    const data = installStripData();
+    const strip = $('#content .install-strip');
+    if (!data) {
+      if (strip) strip.remove();
+    } else if (strip) {
+      const pausedAll = Boolean(data.items.length && data.sum.paused === data.items.length);
+      const ico = strip.querySelector('.install-strip-ico');
+      if (ico) ico.className = `install-strip-ico${pausedAll ? ' paused' : ''}`;
+      const headStrong = strip.querySelector('.install-strip-head strong');
+      const headSpan = strip.querySelector('.install-strip-head span');
+      if (headStrong) headStrong.textContent = data.title;
+      if (headSpan) headSpan.textContent = data.detail;
+      const bar = strip.querySelector('.install-progress');
+      if (bar) {
+        bar.classList.toggle('indeterminate', data.pct == null);
+        bar.classList.toggle('paused', pausedAll);
+        const fill = bar.querySelector('span');
+        if (fill) fill.style.width = `${data.pct != null ? data.pct : 35}%`;
+        if (data.pct != null) bar.setAttribute('aria-valuenow', String(data.pct));
+        else bar.removeAttribute('aria-valuenow');
+      }
+      const sub = strip.querySelector('.install-strip-sub');
+      if (sub) sub.textContent = data.sub;
+    } else {
+      const inner = $('#content .content-inner');
+      if (inner && !inner.querySelector('.skel')) inner.insertAdjacentHTML('afterbegin', installStripHTML());
+    }
+
+    $$('#content .poster-card[data-id]').forEach((card) => {
+      const g = mergedGameForId(card.dataset.id);
+      if (!g) return;
+      const inst = installForGame(g);
+      card.classList.toggle('is-installing', Boolean(inst));
+      card.classList.toggle('is-uninstalled', !inst && !g.installed);
+      const media = card.querySelector('.poster-media');
+      if (media) {
+        let badge = media.querySelector('.poster-state');
+        if (inst) {
+          if (!badge) {
+            badge = document.createElement('span');
+            badge.className = 'poster-state';
+            const hover = media.querySelector('.poster-hover');
+            media.insertBefore(badge, hover || null);
+          }
+          badge.className = 'poster-state installing';
+          badge.textContent = installLabelForPill(inst);
+        } else if (g.installed) {
+          if (badge) badge.remove();
+        } else {
+          if (!badge) {
+            badge = document.createElement('span');
+            badge.className = 'poster-state';
+            const hover = media.querySelector('.poster-hover');
+            media.insertBefore(badge, hover || null);
+          }
+          badge.className = 'poster-state';
+          badge.textContent = 'Not installed';
+        }
+      }
+      const sub = card.querySelector('.poster-sub');
+      if (sub) sub.innerHTML = `<span class="dot"></span>${esc(posterSub(g))}`;
+    });
+
+    $$('#content .list-row[data-id]').forEach((row) => {
+      const g = mergedGameForId(row.dataset.id);
+      if (!g) return;
+      const inst = installForGame(g);
+      row.classList.toggle('is-installing', Boolean(inst));
+      row.classList.toggle('is-uninstalled', !inst && !g.installed);
+      const status = row.querySelector('.list-status');
+      if (status) status.innerHTML = statusInlineHTML(g);
+      const sub = row.querySelector('.list-sub');
+      if (sub) sub.textContent = listSub(g);
+    });
+
+    $$('#content .shelf-card[data-id]').forEach((card) => {
+      const g = mergedGameForId(card.dataset.id);
+      if (!g) return;
+      const inst = installForGame(g);
+      const sub = card.querySelector('.shelf-sub');
+      if (sub) sub.textContent = shelfSub(g);
+      const cover = card.querySelector('.shelf-cover');
+      if (cover) cover.classList.toggle('is-uninstalled', !inst && !g.installed);
+    });
+
+    const focus = $('#content .focus-workspace');
+    if (focus) {
+      const sel = mergedGameForKey(GV.ui.focusKey);
+      if (sel) {
+        const inst = installForGame(sel);
+        const kicker = focus.querySelector('.workspace-kicker');
+        if (kicker) {
+          const pill = kicker.querySelector('.status-pill');
+          if (pill) pill.outerHTML = focusStatusPillHTML(sel, inst);
+        }
+        const actions = focus.querySelector('.focus-actions');
+        if (actions) {
+          const btn = actions.querySelector(':scope > .btn');
+          if (btn) btn.outerHTML = focusActionButtonHTML(sel, inst);
+          let slot = focus.querySelector('.focus-install-slot');
+          if (inst) {
+            if (!slot) {
+              slot = document.createElement('div');
+              slot.className = 'focus-install-slot';
+              actions.insertAdjacentElement('afterend', slot);
+            }
+            slot.innerHTML = installMiniHTML(inst);
+          } else if (slot) {
+            slot.remove();
+          }
+        }
+        const facts = $('#content .focus-side .detail-facts');
+        if (facts) facts.innerHTML = focusDetailsRowsHTML(sel, GV.ui.details[sel.id], Boolean(GV.ui.detailLoading[sel.id]));
+        const cover = focus.querySelector('.focus-cover');
+        if (cover) cover.classList.toggle('is-uninstalled', !sel.installed && !inst);
+      }
+    }
+
+    if (GV.refreshInstallModalUI) GV.refreshInstallModalUI();
+    if (GV.ui.modal === 'installs') GV.renderModal();
+  }
+  GV.refreshInstallUI = refreshInstallUI;
 
   GV.renderSidebar = renderSidebar;
   GV.renderTopbarState = renderTopbarState;

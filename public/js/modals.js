@@ -7,6 +7,8 @@
     $, $$, svg, esc, enc, fmtBytes, fmtPlaytime, fmtTotalPlaytime, timeAgo, fmtDateTime, initials, firstLetter, plural,
     lcInfo, installLabel, allGames, visibleBase, hydrateImages, bindAvatars, delay, titleKey, gameNote,
     searchList, sortList, filteredGames,
+    installItems, installCompleted, installForGame, installPercent, installStatusLabel, installEtaText,
+    installMetricsText, installStatusSentence, installSummary, fmtEta, fmtSpeed,
   } = GV;
   const API = window.eyadvault;
 
@@ -46,6 +48,7 @@
     else if (ui.modal === 'palette') renderPaletteModal();
     else if (ui.modal === 'stats') renderStatsModal();
     else if (ui.modal === 'epic-free') renderEpicFreeModal();
+    else if (ui.modal === 'installs') renderInstallsModal();
     else if (ui.modal === 'shot') renderShotModal();
     else root.innerHTML = '';
 
@@ -139,6 +142,12 @@
     renderModal();
   }
 
+  function openInstalls() {
+    GV.ui.modal = 'installs';
+    GV.ui.detailId = null;
+    renderModal();
+  }
+
   function openPalette(query) {
     GV.ui.modal = 'palette';
     GV.ui.detailId = null;
@@ -228,6 +237,16 @@
       + '</div>';
   }
 
+  function detailMainActionHTML(g, inst) {
+    if (inst) {
+      const pct = installPercent(inst);
+      return `<button class="btn btn-play btn-installing" type="button" data-action="open-installs" style="--p:${pct != null ? pct : 0}%" title="Open install progress">${svg(inst.status === 'paused' ? 'pause' : 'download')}<span>${esc(pct != null ? `${inst.status === 'paused' ? 'Paused' : 'Installing'} · ${pct}%` : installStatusLabel(inst))}</span></button>`;
+    }
+    const playIcon = g.installed ? 'play' : (g.canInstall ? 'download' : 'play');
+    const playLabel = g.installed ? 'Play now' : (g.canInstall ? installLabel(g) : 'Play now');
+    return `<button class="btn btn-play" type="button" data-action="play" data-id="${esc(g.id)}">${svg(playIcon, playIcon === 'play' ? 'ico-play' : '')}${esc(playLabel)}</button>`;
+  }
+
   function renderDetailModal() {
     const ui = GV.ui;
     const g = GV.currentDetailGame();
@@ -243,20 +262,26 @@
     const path = g.installDir || g.exe || g.customPath || '';
     const key = gameKeyOf(g);
     const noteVal = noteValueFor(g);
+    const inst = installForGame(g);
+    const instPct = inst ? installPercent(inst) : null;
 
     const badges = [];
     if (Array.isArray(g.variants) && g.variants.length > 1) {
       badges.push(`<span class="pill versions">${svg('layers')}${g.variants.length} versions</span>`);
     }
-    if (g.installed) badges.push(`<span class="pill good"><span class="dot"></span>Installed</span>`);
-    else badges.push(`<span class="pill warn"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`);
+    if (inst) {
+      badges.push(`<span class="pill installing"><span class="spinner xs"></span>${esc(installStatusLabel(inst))}${instPct != null ? ` ${instPct}%` : ''}</span>`);
+    } else if (g.installed) {
+      badges.push(`<span class="pill good"><span class="dot"></span>Installed</span>`);
+    } else {
+      badges.push(`<span class="pill warn"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`);
+    }
     if (g.favorite) badges.push(`<span class="pill hot">${svg('heartFill')}Favorite</span>`);
 
-    const playIcon = g.installed ? 'play' : (g.canInstall ? 'download' : 'play');
-    const playLabel = g.installed ? 'Play now' : (g.canInstall ? installLabel(g) : 'Play now');
+    const mainAction = detailMainActionHTML(g, inst);
 
     const actions = [
-      `<button class="btn btn-play" type="button" data-action="play" data-id="${esc(g.id)}">${svg(playIcon, playIcon === 'play' ? 'ico-play' : '')}${esc(playLabel)}</button>`,
+      mainAction,
       `<button class="btn btn-glass${g.favorite ? ' on' : ''}" type="button" data-action="fav" data-id="${esc(g.id)}" aria-pressed="${g.favorite ? 'true' : 'false'}">${svg(g.favorite ? 'heartFill' : 'heart')}${g.favorite ? 'Favorited' : 'Favorite'}</button>`,
     ];
     if (g.installed || g.custom) {
@@ -289,10 +314,10 @@
     const stats = [
       ['Playtime', g.playtimeMinutes ? fmtPlaytime(g.playtimeMinutes) : '-'],
       ['Last played', g.lastPlayed ? timeAgo(g.lastPlayed) : 'Never'],
-      ['Size on disk', fmtBytes(g.sizeBytes) || '-'],
+      ['Size on disk', fmtBytes(g.sizeBytes) || (inst && inst.totalBytes ? fmtBytes(inst.totalBytes) : '-')],
       ['Launches', String(g.launches || 0)],
       ['Your rating', g.rating ? `${g.rating} / 5` : '-'],
-      ['Status', g.installed ? 'Installed' : 'Not installed'],
+      ['Status', inst ? `${installStatusLabel(inst)}${instPct != null ? ` ${instPct}%` : ''}` : (g.installed ? 'Installed' : 'Not installed')],
     ].map(([k, v]) => `<div class="stat"><div class="stat-k">${esc(k)}</div><div class="stat-v" title="${esc(v)}">${esc(v)}</div></div>`).join('');
 
     root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
@@ -313,6 +338,7 @@
       + `<div class="detail-meta" id="detail-facts">${facts}</div>`
       + `<div class="detail-desc" id="detail-desc">${detailDescHTML(g)}</div>`
       + `<div class="detail-actions">${actions.join('')}</div>`
+      + (inst ? `<div class="detail-install-box">${GV.installMiniHTML(inst)}</div>` : '')
       + '</div></div>'
       + versionPickerHTML(g)
       + `<div class="detail-stats">${stats}</div>`
@@ -520,6 +546,7 @@
       { run: 'filter:favorites', label: 'Show favorites', sub: 'Games you pinned', icon: 'heart' },
       { run: 'filter:uninstalled', label: 'Show not installed', sub: 'Owned games waiting to install', icon: 'archive' },
       { run: 'stats', label: 'Open library insights', sub: 'Playtime, disk usage and activity', icon: 'chart' },
+      { run: 'installs', label: 'Open install progress', sub: 'Downloading games, speed and time remaining', icon: 'download' },
       { run: 'epic-free', label: 'Open Epic free games', sub: 'Claim this week\'s free games on Epic Games', icon: 'sparkles' },
       { run: 'scan', label: 'Rescan library', sub: 'Look for newly installed or removed games', icon: 'refresh' },
       { run: 'add', label: 'Add a game', sub: 'Pick an .exe or shortcut', icon: 'plus' },
@@ -649,6 +676,7 @@
         if (GV.renderContent) GV.renderContent();
         break;
       case 'stats': openStats(); break;
+      case 'installs': openInstalls(); break;
       case 'epic-free': openEpicFree(); break;
       case 'settings': openSettings(); break;
       case 'add': openAdd(); break;
@@ -868,6 +896,154 @@
   }
 
   /* ================================================================== */
+  /*  Installing / download progress modal                               */
+  /* ================================================================== */
+
+  /** Updates the open detail modal's install bits without rebuilding its note editor. */
+  function refreshInstallModalUI() {
+    const ui = GV.ui;
+    if (ui.modal !== 'detail') return;
+    const g = GV.currentDetailGame();
+    if (!g) return;
+    const root = $('#modal-root');
+    if (!root) return;
+    const inst = installForGame(g);
+    const pct = inst ? installPercent(inst) : null;
+
+    const badges = root.querySelector('.detail-badges');
+    if (badges) {
+      const pill = badges.querySelector('.pill.installing');
+      if (inst) {
+        const html = `<span class="pill installing"><span class="spinner xs"></span>${esc(installStatusLabel(inst))}${pct != null ? ` ${pct}%` : ''}</span>`;
+        if (pill) pill.outerHTML = html;
+        else badges.insertAdjacentHTML('afterbegin', html);
+      } else if (pill) {
+        pill.remove();
+        if (!badges.querySelector('.pill.good, .pill.warn')) {
+          badges.insertAdjacentHTML('afterbegin', g.installed
+            ? '<span class="pill good"><span class="dot"></span>Installed</span>'
+            : `<span class="pill warn"><span class="dot"></span>${g.custom ? 'File missing' : 'Not installed'}</span>`);
+        }
+      }
+    }
+
+    const actions = root.querySelector('.detail-actions');
+    if (actions) {
+      const btn = actions.querySelector(':scope > .btn');
+      if (inst) {
+        if (btn && btn.classList.contains('btn-installing')) {
+          btn.style.setProperty('--p', `${pct != null ? pct : 0}%`);
+          const label = btn.querySelector('span');
+          if (label) label.textContent = pct != null ? `${inst.status === 'paused' ? 'Paused' : 'Installing'} · ${pct}%` : installStatusLabel(inst);
+          const ico = btn.querySelector('svg');
+          if (ico) ico.outerHTML = svg(inst.status === 'paused' ? 'pause' : 'download');
+        } else if (btn) {
+          btn.outerHTML = detailMainActionHTML(g, inst);
+        }
+      } else if (btn && btn.classList.contains('btn-installing')) {
+        btn.outerHTML = detailMainActionHTML(g, null);
+      }
+
+      let box = root.querySelector('.detail-install-box');
+      if (inst) {
+        if (!box) {
+          box = document.createElement('div');
+          box.className = 'detail-install-box';
+          actions.insertAdjacentElement('afterend', box);
+        }
+        box.innerHTML = GV.installMiniHTML(inst);
+      } else if (box) {
+        box.remove();
+      }
+    }
+
+    const statVals = root.querySelectorAll('.detail-stats .stat .stat-v');
+    if (statVals.length >= 6) {
+      statVals[5].textContent = inst
+        ? `${installStatusLabel(inst)}${pct != null ? ` ${pct}%` : ''}`
+        : (g.installed ? 'Installed' : 'Not installed');
+    }
+  }
+  GV.refreshInstallModalUI = refreshInstallModalUI;
+
+  function installCardHTML(item) {
+    const game = item.gameId ? GV.mergedGameForId(item.gameId) : null;
+    const lc = lcInfo((game && game.launcher) || item.launcher);
+    const title = item.title || (game && game.title) || 'Unknown game';
+    const pct = installPercent(item);
+    const status = installStatusLabel(item);
+    const sentence = installStatusSentence(item);
+    const metrics = [];
+    if (item.totalBytes > 0 && item.doneBytes != null) metrics.push(`${fmtBytes(item.doneBytes)} of ${fmtBytes(item.totalBytes)}`);
+    else if (item.totalBytes > 0) metrics.push(fmtBytes(item.totalBytes));
+    else if (item.doneBytes > 0) metrics.push(fmtBytes(item.doneBytes));
+    if (item.speedBps > 0) metrics.push(fmtSpeed(item.speedBps));
+    const eta = installEtaText(item);
+    if (eta && item.status !== 'waiting') metrics.push(eta);
+    const paused = item.status === 'paused';
+    const openLabel = paused ? 'Resume in launcher' : (item.status === 'waiting' ? 'Open launcher' : 'Manage in launcher');
+    return `<article class="install-card glass-card" data-install-key="${esc(item.key || '')}">`
+      + `<div class="install-art" style="--lc:${esc(lc.color)}">${artFallback({ title, launcher: item.launcher }, lc, false)}${game ? `<img data-img="cover" data-id="${esc(game.id)}" alt="" draggable="false">` : ''}</div>`
+      + '<div class="install-main">'
+      + '<div class="install-top">'
+      + `<div class="install-title-wrap"><h3 class="install-title">${esc(title)}</h3>`
+      + `<div class="install-status ${esc(item.status || '')}"><span class="install-pulse${paused ? ' paused' : ''}"></span>${esc(status)}</div></div>`
+      + `<div class="install-pct">${pct != null ? `${pct}%` : '<span class="spinner sm"></span>'}</div>`
+      + '</div>'
+      + GV.installProgressHTML(item, 'install-card-progress')
+      + (metrics.length ? `<div class="install-meta">${metrics.map((m) => `<span>${esc(m)}</span>`).join('')}</div>` : '')
+      + (sentence ? `<div class="install-note">${esc(sentence)}</div>` : '')
+      + '<div class="install-actions">'
+      + (game ? `<button class="btn btn-glass btn-sm" type="button" data-action="detail" data-id="${esc(game.id)}">${svg('info')}View game</button>` : '')
+      + `<button class="btn btn-ghost btn-sm" type="button" data-action="install-open-launcher" data-key="${esc(item.key || '')}">${svg('external')}${esc(openLabel)}</button>`
+      + (item.canDismiss ? `<button class="btn btn-ghost btn-sm" type="button" data-action="install-dismiss" data-key="${esc(item.key || '')}">${svg('x')}Dismiss</button>` : '')
+      + '</div></div></article>';
+  }
+
+  function installDoneHTML(item) {
+    const game = item.gameId ? GV.mergedGameForId(item.gameId) : null;
+    const title = item.title || (game && game.title) || 'Game';
+    return `<div class="install-done glass-card">`
+      + `<span class="install-done-ico">${svg('check')}</span>`
+      + `<div class="install-done-meta"><b>${esc(title)}</b><span>Installed ${esc(timeAgo(item.completedAt))}</span></div>`
+      + (game ? `<button class="btn btn-glass btn-sm" type="button" data-action="detail" data-id="${esc(game.id)}">View game</button>` : '')
+      + '</div>';
+  }
+
+  function renderInstallsModal() {
+    const root = $('#modal-root');
+    const items = installItems();
+    const completed = installCompleted();
+    const sum = installSummary();
+    let body = '';
+    if (!items.length) {
+      body += '<div class="installs-empty glass-card">'
+        + `<div class="empty-orb">${svg('download')}</div>`
+        + '<h3 class="empty-title">Nothing is installing right now</h3>'
+        + '<p class="empty-text">Start an install from any game in your library. Live progress, speed and time remaining will appear here.</p>'
+        + '</div>';
+    } else {
+      const parts = [];
+      if (sum.percent != null) parts.push(`${sum.percent}% overall`);
+      if (sum.etaSeconds) parts.push(fmtEta(sum.etaSeconds));
+      if (sum.paused) parts.push(`${sum.paused} paused`);
+      if (sum.waiting) parts.push(`${sum.waiting} waiting`);
+      body += `<div class="installs-summary"><span>${items.length} ${plural(items.length, 'install')} in progress</span><span>${esc(parts.join(' · '))}</span></div>`;
+      body += `<div class="install-cards">${items.map(installCardHTML).join('')}</div>`;
+    }
+    if (completed.length) {
+      body += `<div class="install-done-head card-label">Just finished</div>${completed.slice().reverse().map(installDoneHTML).join('')}`;
+    }
+    body += '<div class="hint installs-hint">Progress is read from each launcher\'s own install state. EyadVault only tracks it and never modifies your game files.</div>';
+    root.innerHTML = '<div class="overlay modal-overlay" data-action="backdrop">'
+      + '<div class="modal installs-modal glass-modal" role="dialog" aria-modal="true" aria-label="Installing games" tabindex="-1">'
+      + `<button class="modal-close" type="button" data-action="close-modal" aria-label="Close">${svg('x')}</button>`
+      + '<div class="modal-head"><span class="modal-kicker">Download queue</span><h2>Installing</h2><p>Live progress for games installing on this PC — size, speed and time remaining.</p></div>'
+      + `<div class="modal-scroll"><div class="installs-body">${body}</div></div>`
+      + '</div></div>';
+  }
+
+  /* ================================================================== */
   /*  Screenshot viewer                                                  */
   /* ================================================================== */
 
@@ -908,6 +1084,7 @@
   GV.openSettings = openSettings;
   GV.openAdd = openAdd;
   GV.openStats = openStats;
+  GV.openInstalls = openInstalls;
   GV.openEpicFree = openEpicFree;
   GV.openPalette = openPalette;
   GV.movePalette = movePalette;

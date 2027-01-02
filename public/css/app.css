@@ -2697,10 +2697,420 @@ body.ready .app { opacity: 1; }
 .boot-text { position: relative; font-size: 11.5px; color: var(--text-2); letter-spacing: 0.04em; }
 
 /* ==========================================================================
+   Install progress
+   ========================================================================== */
+
+.spinner.xs { width: 10px; height: 10px; border-width: 1.4px; }
+
+.installs-pill {
+  -webkit-app-region: no-drag;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  max-width: 250px;
+  padding: 0 13px 0 11px;
+  border-radius: 999px;
+  border-color: rgba(98, 239, 220, 0.28);
+  background: rgba(16, 38, 47, 0.62);
+  color: var(--text);
+  overflow: hidden;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+.installs-pill:hover {
+  border-color: rgba(98, 239, 220, 0.52);
+  background: rgba(20, 48, 59, 0.8);
+  transform: translateY(-1px);
+}
+.installs-pill .ip-ico {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  animation: installBob 1.8s ease-in-out infinite;
+}
+.installs-pill .ip-ico svg { width: 16px; height: 16px; }
+.installs-pill .ip-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; text-align: left; line-height: 1.1; }
+.installs-pill .ip-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 155px;
+}
+.installs-pill .ip-detail {
+  font-size: 9.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.installs-pill .ip-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.07);
+}
+.installs-pill .ip-bar > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.5s var(--ease);
+}
+.installs-pill.indeterminate .ip-bar > span { animation: installSlide 1.6s ease-in-out infinite; }
+@keyframes installBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+@keyframes installSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* ---- shared progress bar ---- */
+
+.install-progress {
+  position: relative;
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.install-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 14px rgba(98, 239, 220, 0.45);
+  transition: width 0.55s var(--ease);
+}
+.install-progress.paused > span {
+  background: linear-gradient(90deg, var(--amber), #ff9a5c);
+  box-shadow: none;
+}
+.install-progress.indeterminate > span {
+  width: 35% !important;
+  animation: installSlide 1.5s ease-in-out infinite;
+}
+
+/* ---- content strip ---- */
+
+.install-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  border-color: rgba(98, 239, 220, 0.18);
+  background: linear-gradient(120deg, rgba(18, 44, 52, 0.6), rgba(10, 21, 34, 0.62));
+}
+.install-strip-ico {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--accent);
+  background: rgba(98, 239, 220, 0.1);
+  border: 1px solid rgba(98, 239, 220, 0.2);
+}
+.install-strip-ico svg { width: 18px; height: 18px; animation: installBob 1.8s ease-in-out infinite; }
+.install-strip-ico.paused { color: var(--amber); background: rgba(255, 196, 107, 0.08); border-color: rgba(255, 196, 107, 0.2); }
+.install-strip-ico.paused svg { animation: none; }
+.install-strip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.install-strip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.install-strip-head strong {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.install-strip-head span {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.install-strip-sub {
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.install-strip-btn { flex: none; }
+
+/* ---- mini progress card (focus + details) ---- */
+
+.install-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  margin-top: 10px;
+}
+.focus-install-slot .install-mini { margin-top: 0; }
+.detail-install-box { margin-top: 12px; max-width: 460px; }
+.detail-install-box .install-mini { margin-top: 0; background: rgba(10, 20, 32, 0.55); }
+.install-mini-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.install-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+}
+.install-pulse {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(98, 239, 220, 0.8);
+  animation: pulseDot 1.4s ease-in-out infinite;
+}
+.install-pulse.paused { background: var(--amber); box-shadow: none; animation: none; }
+.install-mini-pct {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+  min-height: 20px;
+}
+.install-mini-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.install-hint { color: var(--text-3); }
+
+/* ---- installing buttons + status pills ---- */
+
+.btn-installing {
+  position: relative;
+  overflow: hidden;
+  color: #f2fffc;
+  background: rgba(19, 47, 55, 0.92);
+  border: 1px solid rgba(98, 239, 220, 0.34);
+  box-shadow: 0 10px 26px -18px rgba(98, 239, 220, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.btn-installing::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--p, 0%);
+  background: linear-gradient(90deg, rgba(98, 239, 220, 0.36), rgba(93, 180, 255, 0.24));
+  transition: width 0.55s var(--ease);
+  pointer-events: none;
+}
+.btn-installing > * { position: relative; z-index: 1; }
+.btn-installing:hover { filter: brightness(1.08); transform: translateY(-1px); }
+
+.status-pill.installing,
+.pill.installing {
+  color: #c9fff6;
+  border-color: rgba(98, 239, 220, 0.3);
+  background: rgba(98, 239, 220, 0.1);
+}
+.status-pill.installing .dot { background: var(--accent); box-shadow: 0 0 8px rgba(98, 239, 220, 0.8); animation: pulseDot 1.4s ease-in-out infinite; }
+.pill.installing .spinner { border-top-color: var(--accent); }
+.status-inline.installing { color: var(--accent); }
+.status-inline.installing .dot { background: var(--accent); box-shadow: 0 0 8px rgba(98, 239, 220, 0.8); animation: pulseDot 1.4s ease-in-out infinite; }
+.poster-state.installing { color: #c9fff6; border-color: rgba(98, 239, 220, 0.32); background: rgba(8, 28, 32, 0.8); }
+.poster-card.is-installing .dot { background: var(--accent); opacity: 1; }
+.poster-card.is-installing .poster-sub { color: var(--accent); }
+.list-row.is-installing .list-sub { color: var(--accent); }
+
+/* ---- installs modal ---- */
+
+.installs-modal { width: min(780px, 100%); }
+.installs-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 28px 26px; }
+.installs-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.installs-summary span:last-child { color: var(--text-3); text-align: right; }
+.install-cards { display: flex; flex-direction: column; gap: 11px; }
+.install-card {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  gap: 15px;
+  padding: 13px;
+  border-radius: 18px;
+  align-items: stretch;
+}
+.install-art {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0d1624;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 28px -18px rgba(0, 0, 0, 0.9);
+}
+.install-art .pf-letter { font-size: 34px; }
+.install-art img {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.install-art img.is-loaded { opacity: 1; }
+.install-art img.is-failed { display: none; }
+.install-main { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.install-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.install-title-wrap { min-width: 0; }
+.install-title {
+  margin: 0 0 3px;
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.install-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.install-status.paused { color: var(--amber); }
+.install-status.waiting { color: var(--text-2); }
+.install-status.downloading .install-pulse,
+.install-status.finalizing .install-pulse,
+.install-status.preparing .install-pulse,
+.install-status.verifying .install-pulse { background: var(--accent); }
+.install-pct {
+  flex: none;
+  min-width: 44px;
+  text-align: right;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center end;
+  min-height: 26px;
+}
+.install-card-progress { height: 7px; }
+.install-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 10.8px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.install-meta span + span { position: relative; }
+.install-meta span + span::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transform: translateY(-50%);
+}
+.install-note { font-size: 10.5px; color: var(--text-3); line-height: 1.45; }
+.install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 1px; }
+.install-actions .btn { height: 29px; }
+.installs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 28px 22px;
+  gap: 4px;
+}
+.installs-empty .empty-text { margin-bottom: 0; max-width: 400px; }
+.install-done-head { margin: 4px 2px -2px; display: block; }
+.install-done {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 13px;
+  border-radius: 15px;
+}
+.install-done-ico {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--green);
+  background: rgba(75, 227, 173, 0.12);
+  border: 1px solid rgba(75, 227, 173, 0.24);
+}
+.install-done-ico svg { width: 14px; height: 14px; }
+.install-done-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.install-done-meta b { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.install-done-meta span { font-size: 10px; color: var(--text-3); }
+.installs-hint { margin: 0; padding: 0 2px; color: var(--text-3); }
+
+/* ==========================================================================
    Responsive tweaks
    ========================================================================== */
 
 @media (max-width: 1380px) {
+  .installs-pill .ip-detail { display: none; }
+  .installs-pill { max-width: 180px; padding: 0 12px 0 10px; }
+  .installs-pill .ip-label { max-width: 120px; }
   .focus-view { grid-template-columns: 264px minmax(0, 1fr) 262px; gap: 14px; }
   .workspace-grid { grid-template-columns: 176px minmax(0, 1fr); gap: 14px; }
   .poster-grid { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 22px 15px; }
@@ -2730,6 +3140,9 @@ body.ready .app { opacity: 1; }
 
 @media (max-width: 1120px) {
   :root { --sidebar-w: 226px; }
+  .installs-pill { max-width: 48px; width: 40px; padding: 0; justify-content: center; }
+  .installs-pill .ip-text { display: none; }
+  .installs-pill .ip-bar { display: none; }
   .topbar { padding-right: 146px; padding-left: 6px; gap: 6px; }
   .searchbox { flex-basis: 220px; }
   .seg button { padding: 0 8px; font-size: 11px; }
